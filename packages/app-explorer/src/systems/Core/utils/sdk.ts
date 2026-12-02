@@ -3,6 +3,7 @@ import { getSdk as getSdkProvider } from '@fuel-explorer/graphql/sdkProvider';
 import { FUEL_CHAIN } from 'app-commons';
 
 import { GraphQLClient } from 'graphql-request';
+import { apiErrorWrapper } from '~/services/graphqlError';
 
 const FUEL_INDEXER_API = import.meta.env.VITE_FUEL_INDEXER_API;
 const FUEL_INDEXER_API_KEY = import.meta.env.VITE_FUEL_INDEXER_API_KEY;
@@ -36,5 +37,5 @@ const fallbackClient = new GraphQLClient(FUEL_CHAIN.providerUrl, {
     'Content-Type': 'application/json',
   },
 });
-export const sdk = getSdk(client);
-export const fuelCoreSdk = getSdkProvider(fallbackClient);
+export const sdk = getSdk(client, apiErrorWrapper);
+export const fuelCoreSdk = getSdkProvider(fallbackClient, apiErrorWrapper);

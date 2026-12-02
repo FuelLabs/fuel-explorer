@@ -1,9 +1,10 @@
 import { useQuery } from '@tanstack/react-query';
-import { ETH_CHAIN_NAME } from 'app-commons';
+import { ETH_CHAIN_NAME, QueryErrorState } from 'app-commons';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Helmet } from 'react-helmet-async';
 import { Navigate, useNavigate, useParams } from 'react-router-dom';
 import { Routes } from '~/routes';
+import { isLoadFailure } from '~/systems/Core/utils/isLoadFailure';
 import { TxHeader } from '~/systems/Transaction/component/TxHeader/TxHeader';
 import { TxScreenSimple } from '~/systems/Transaction/component/TxScreen/TxScreenSimple';
 import { ApiService } from '../services/api';
@@ -122,19 +123,12 @@ export function TransactionPage() {
     data: rawTransaction,
     dataUpdatedAt,
     isLoading,
+    isFetching,
     error,
+    refetch,
   } = useQuery({
     queryKey: ['transaction', id],
     queryFn: () => fetchTransactionWithActivity(id),
-    retry: (failureCount, error: unknown) => {
-      // Don't retry on 404 errors
-      const message =
-        typeof error === 'object' && error !== null && 'toString' in error
-          ? String(error)
-          : '';
-      if (message.includes('404')) return false;
-      return failureCount < 3;
-    },
   });
 
   const contractIds = useMemo(
@@ -217,39 +211,30 @@ export function TransactionPage() {
     );
   }
 
+  if (isLoadFailure(error)) {
+    return (
+      <>
+        <Helmet>
+          <title>Error - Fuel Explorer</title>
+        </Helmet>
+        <QueryErrorState
+          title="Couldn't load transaction details"
+          error={error}
+          onRetry={() => refetch()}
+          isRetrying={isFetching}
+        />
+      </>
+    );
+  }
+
   // Handle not found
-  if (
-    !transaction ||
-    (typeof error === 'object' && error && String(error).includes('404'))
-  ) {
+  if (!transaction) {
     return (
       <>
         <Helmet>
           <title>Transaction Not Found - Fuel Explorer</title>
         </Helmet>
         <TransactionNotFound />
-      </>
-    );
-  }
-
-  // Handle other errors
-  if (error) {
-    return (
-      <>
-        <Helmet>
-          <title>Error - Fuel Explorer</title>
-        </Helmet>
-        <div className="text-center py-12">
-          <h2 className="text-2xl font-semibold text-red-600 mb-2">Error</h2>
-          <p className="text-gray-600">Failed to load transaction details</p>
-          <button
-            onClick={() => window.location.reload()}
-            type="button"
-            className="mt-4 px-4 py-2 bg-blue-500 text-white rounded hover:bg-blue-600"
-          >
-            Retry
-          </button>
-        </div>
       </>
     );
   }

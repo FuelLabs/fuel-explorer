@@ -49,4 +49,19 @@ describe('api', () => {
       message: 'Bad Gateway',
     });
   });
+
+  it('records Retry-After on a 429 so the UI can wait before retrying', async () => {
+    const before = Date.now();
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: false,
+      status: 429,
+      statusText: 'Too Many Requests',
+      headers: new Headers({ 'Retry-After': '4' }),
+      text: async () => '<html>429</html>',
+    } as Response);
+
+    const error = (await api.get('/some/url').catch((e) => e)) as ApiError;
+    expect(error).toBeInstanceOf(ApiError);
+    expect(error.retryAt).toBeGreaterThanOrEqual(before + 4000);
+  });
 });

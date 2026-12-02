@@ -2,6 +2,7 @@ import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import type { StakingAddress } from '~staking/systems/Core';
 import { cosmosApi } from '~staking/systems/Core/utils/api';
 import { QUERY_KEYS } from '../../Core/utils/query';
+import { LIVE_STAKING_QUERY_OPTIONS } from '../../Core/utils/queryOptions';
 import type { ServiceOptions } from './types';
 
 export interface AccountDelegations {
@@ -48,6 +49,7 @@ export const useAccountDelegations = <T = AccountDelegations>({
   options,
 }: Props<T>) => {
   return useQuery({
+    ...LIVE_STAKING_QUERY_OPTIONS,
     queryKey: QUERY_KEYS.accountDelegations(address),
     queryFn: () => queryFn(address),
     enabled: !!address,

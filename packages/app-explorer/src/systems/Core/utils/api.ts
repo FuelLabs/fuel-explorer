@@ -1,15 +1,10 @@
+import { ApiError, parseRetryAfter } from 'app-commons/apiError';
+
+export { ApiError };
+
 type Options = {
   cache?: RequestCache;
 };
-
-export class ApiError extends Error {
-  status: number;
-
-  constructor(status: number, message: string) {
-    super(message);
-    this.status = status;
-  }
-}
 
 const request = async <T>(url: string, init?: RequestInit): Promise<T> => {
   const res = await fetch(url, init);
@@ -20,7 +15,9 @@ const request = async <T>(url: string, init?: RequestInit): Promise<T> => {
 
   if (res.status === 429) {
     // nginx sends an HTML body with a 429.
-    throw new ApiError(429, 'Too many requests, please slow down');
+    throw new ApiError(429, 'Too many requests, please slow down', {
+      retryAfterMs: parseRetryAfter(res.headers?.get('retry-after')),
+    });
   }
 
   const body = await res.text();
@@ -28,7 +25,9 @@ const request = async <T>(url: string, init?: RequestInit): Promise<T> => {
   try {
     message = JSON.parse(body).message ?? message;
   } catch {}
-  throw new ApiError(res.status, message);
+  throw new ApiError(res.status, message, {
+    retryAfterMs: parseRetryAfter(res.headers?.get('retry-after')),
+  });
 };
 
 export const api = {

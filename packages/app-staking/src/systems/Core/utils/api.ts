@@ -1,4 +1,5 @@
 import { COSMOS_INDEXER_API } from 'app-commons';
+import { ApiError, parseRetryAfter } from 'app-commons/apiError';
 import { fetchStakingWithFallback } from '~staking/systems/Core/utils/fetchStakingWithFallback';
 import { StakingEndpointsService } from '~staking/systems/Staking/services/StakingEndpointsService';
 
@@ -9,8 +10,14 @@ const request = async <T>(url: string, init?: RequestInit): Promise<T> => {
     return res.json();
   }
 
-  const error = await res.json();
-  return Promise.reject(error);
+  const body = await res.text();
+  let message = res.statusText || `Request failed (HTTP ${res.status})`;
+  try {
+    message = JSON.parse(body).message ?? message;
+  } catch {}
+  throw new ApiError(res.status, message, {
+    retryAfterMs: parseRetryAfter(res.headers?.get('retry-after')),
+  });
 };
 
 const cosmosRequest = <T>(

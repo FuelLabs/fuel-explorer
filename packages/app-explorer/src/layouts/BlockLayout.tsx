@@ -11,16 +11,12 @@ type BlockRouteParams = {
 const BlockLayout: React.FC = () => {
   const { id } = useParams<BlockRouteParams>();
 
-  const { data, isLoading, error } = useQuery({
+  const { data, isLoading } = useQuery({
     queryKey: ['block', id],
     queryFn: () => ApiService.fetchBlock(id),
     enabled: !!id,
     staleTime: 0,
   });
-
-  if (error) {
-    throw error;
-  }
 
   return (
     <>

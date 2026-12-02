@@ -1,5 +1,6 @@
 import { type Address, erc20Abi } from 'viem';
 import { useReadContract } from 'wagmi';
+import { LIVE_STAKING_QUERY_OPTIONS } from '../../Core/utils/queryOptions';
 
 export const useTokenAllowance = (
   token: Address,
@@ -12,6 +13,7 @@ export const useTokenAllowance = (
     functionName: 'allowance',
     args: owner ? [owner, spender] : undefined,
     query: {
+      ...LIVE_STAKING_QUERY_OPTIONS,
       enabled: !!owner,
     },
   });
