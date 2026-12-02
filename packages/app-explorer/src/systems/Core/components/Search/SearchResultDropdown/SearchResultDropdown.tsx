@@ -70,9 +70,7 @@ export const SearchResultDropdown = forwardRef<
         >
           {error ? (
             <div className={classes.errorContainer()}>
-              <p className={classes.errorTitle()}>
-                Something went wrong while fetching the results.
-              </p>
+              <p className={classes.errorTitle()}>{error}</p>
             </div>
           ) : loading ? (
             <div className={classes.loadingContainer()}>

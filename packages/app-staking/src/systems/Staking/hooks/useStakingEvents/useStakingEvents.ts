@@ -2,6 +2,7 @@ import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { FUEL_INDEXER_API } from 'app-commons';
 import { api } from '~staking/systems/Core/utils/api';
 import { QUERY_KEYS } from '~staking/systems/Core/utils/query';
+import { LIVE_STAKING_QUERY_OPTIONS } from '../../../Core/utils/queryOptions';
 import type {
   GetStakingEventsParams,
   StakingEventsData,
@@ -53,6 +54,7 @@ export const useStakingEvents = ({
   const { before, after, itemsPerPage } = getCursorParams(pagination);
 
   return useQuery({
+    ...LIVE_STAKING_QUERY_OPTIONS,
     queryKey: QUERY_KEYS.stakingEvents(address, before, after, itemsPerPage),
     queryFn: () => getStakingEvents({ address, before, after, itemsPerPage }),
     placeholderData: keepPreviousData,

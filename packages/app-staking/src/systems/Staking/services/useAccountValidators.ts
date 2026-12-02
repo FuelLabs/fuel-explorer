@@ -5,6 +5,7 @@ import type {
 } from '~staking/systems/Core';
 import { cosmosApi } from '~staking/systems/Core/utils/api';
 import { QUERY_KEYS } from '../../Core/utils/query';
+import { LIVE_STAKING_QUERY_OPTIONS } from '../../Core/utils/queryOptions';
 import type { ServiceOptions } from './types';
 
 export type AccountValidator = {
@@ -66,6 +67,7 @@ export const useAccountValidators = <T = AccountValidatorsData>(
   options?: ServiceOptions<AccountValidatorsData, Error, T>,
 ) => {
   return useQuery({
+    ...LIVE_STAKING_QUERY_OPTIONS,
     queryKey: QUERY_KEYS.accountValidators(address),
     queryFn: () => queryFn(address),
     enabled: !!address,

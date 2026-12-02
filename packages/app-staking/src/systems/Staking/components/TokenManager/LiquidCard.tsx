@@ -1,12 +1,5 @@
-import {
-  Alert,
-  BadgeAsset,
-  Card,
-  HStack,
-  Text,
-  Tooltip,
-  VStack,
-} from '@fuels/ui';
+import { BadgeAsset, Card, HStack, Text, Tooltip, VStack } from '@fuels/ui';
+import { QueryErrorState } from 'app-commons';
 import type { Address } from 'viem';
 
 import { useAnimatedCounter } from '~staking/systems/Core/hooks/useAnimatedCounter';
@@ -30,7 +23,12 @@ export const LiquidCard = ({
   account,
   actionEl,
 }: LiquidCardProps) => {
-  const { data: tokens, error } = useTokenBalance(token, account);
+  const {
+    data: tokens,
+    error,
+    refetch,
+    isFetching,
+  } = useTokenBalance(token, account);
   const { formatted, original } = useFormatBalance(tokens, decimals);
 
   const tokensRef = useAnimatedCounter({
@@ -45,9 +43,13 @@ export const LiquidCard = ({
 
   if (error) {
     return (
-      <Alert variant="outline" color="red" className="text-sm">
-        {error.message}
-      </Alert>
+      <QueryErrorState
+        title={`Couldn't load liquid ${version} balance`}
+        error={error}
+        onRetry={() => refetch()}
+        isRetrying={isFetching}
+        className="grow"
+      />
     );
   }
 

@@ -26,7 +26,7 @@ type SearchInputProps = BaseProps<InputProps> & {
   onSubmit?: (value: string) => void;
   searchResult?: Maybe<GQLSearchResult>;
   alwaysDisplayActionButtons?: boolean;
-  error?: boolean;
+  error?: string | null;
   loadingMore?: boolean;
 };
 

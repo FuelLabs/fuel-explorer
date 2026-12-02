@@ -5,6 +5,7 @@ import type {
 } from '~staking/systems/Core';
 import { cosmosApi } from '~staking/systems/Core/utils/api';
 import { QUERY_KEYS } from '../../Core/utils/query';
+import { LIVE_STAKING_QUERY_OPTIONS } from '../../Core/utils/queryOptions';
 import type { ServiceOptions } from './types';
 
 export interface AccountDelegation {
@@ -51,6 +52,7 @@ export const useAccountValidatorDelegations = <T = AccountDelegation>({
   options,
 }: Props<T>) => {
   return useQuery({
+    ...LIVE_STAKING_QUERY_OPTIONS,
     queryKey: QUERY_KEYS.accountValidatorDelegations(address, validator),
     queryFn: () => queryFn(address, validator),
     enabled: !!address,

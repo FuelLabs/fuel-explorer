@@ -1,5 +1,6 @@
 import { VStack } from '@fuels/ui';
 import { useQuery } from '@tanstack/react-query';
+import { QueryErrorState } from 'app-commons';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { EcosystemPage } from '~portal/systems/Ecosystem/pages/Ecosystem';
 import { fetchProjects } from '../services/ecosystemService';
@@ -13,7 +14,7 @@ export function EcosystemPageWrapper() {
   const liveOnlyParam = searchParams.get('liveOnly');
   const liveOnly = liveOnlyParam === null ? true : liveOnlyParam === 'on';
 
-  const { data, isLoading, error } = useQuery({
+  const { data, isLoading, isFetching, error, refetch } = useQuery({
     queryKey: ['ecosystem-projects', search, tag, liveOnly],
     queryFn: () => fetchProjects({ search, tag, liveOnly }),
     staleTime: 10 * 1000, // 10 seconds
@@ -38,11 +39,12 @@ export function EcosystemPageWrapper() {
   if (error) {
     return (
       <VStack gap="6" flexGrow="1" className="pb-20">
-        <div className="text-center py-12">
-          <div className="text-red-500">
-            Error loading projects: {error.message}
-          </div>
-        </div>
+        <QueryErrorState
+          title="Couldn't load ecosystem projects"
+          error={error}
+          onRetry={() => refetch()}
+          isRetrying={isFetching}
+        />
       </VStack>
     );
   }

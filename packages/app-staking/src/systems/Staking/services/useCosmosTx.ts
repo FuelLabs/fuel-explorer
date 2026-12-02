@@ -12,6 +12,7 @@ export const useCosmosTx = (txHash: string | undefined) => {
       return response;
     },
     enabled: !!txHash && !txHash?.startsWith('0x'),
+    staleTime: Number.POSITIVE_INFINITY,
     meta: {
       persist: true,
       cacheTime: 1000 * 60 * 60 * 24 * 2, // 2 days

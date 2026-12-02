@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { ApiError, api } from '~/systems/Core/utils/api';
 import { QUERY_KEYS } from '~/systems/Core/utils/queryKeys';
+import { createRequestLimiter } from '~/systems/Core/utils/requestLimiter';
 
 type UseNFTData = {
   name: string | null;
@@ -29,10 +30,26 @@ const NOT_NFT: Omit<UseNFTData, 'final'> = {
   nft: false,
 };
 
-const queryFn = async (assetId: string): Promise<UseNFTData> => {
+// ~10 r/s, leaving room for GraphQL under nginx's 20 r/s per-IP limit.
+const scheduleAssetLookup = createRequestLimiter({
+  concurrency: 4,
+  minIntervalMs: 100,
+});
+
+const NOT_FINAL_STALE_TIME = 60_000;
+
+const queryFn = async (
+  assetId: string,
+  signal?: AbortSignal,
+): Promise<UseNFTData> => {
   try {
-    const asset = await api.get<AssetBody>(
-      `${import.meta.env.VITE_FUEL_INDEXER_API}/assets/${assetId}`,
+    const asset = await scheduleAssetLookup(
+      () =>
+        api.get<AssetBody>(
+          `${import.meta.env.VITE_FUEL_INDEXER_API}/assets/${assetId}`,
+          { signal },
+        ),
+      signal,
     );
     if (!asset.isNFT) return { ...NOT_NFT, final: true };
     return {
@@ -52,10 +69,10 @@ const queryFn = async (assetId: string): Promise<UseNFTData> => {
 
 export const useNFT = ({ contractId = '', assetId = '' }: UseNFTParams) => {
   return useQuery({
-    queryKey: QUERY_KEYS.nft(contractId, assetId),
-    queryFn: () => queryFn(assetId as string),
+    queryKey: QUERY_KEYS.nft(assetId),
+    queryFn: ({ signal }) => queryFn(assetId as string, signal),
     enabled: !!contractId && !!assetId,
     staleTime: (query) =>
-      query.state.data?.final ? Number.POSITIVE_INFINITY : 0,
+      query.state.data?.final ? Number.POSITIVE_INFINITY : NOT_FINAL_STALE_TIME,
   });
 };

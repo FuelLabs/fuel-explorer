@@ -9,6 +9,6 @@ export type SearchDropdownProps = {
   width: number;
   onSelectItem: () => void;
   loading: boolean;
-  error?: boolean;
+  error?: string | null;
   loadingMore?: boolean;
 };

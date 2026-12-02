@@ -1,5 +1,6 @@
 import { STAKING_ENV, STAKING_MAINNET_FALLBACKS } from 'app-commons';
 import type { StakingEnvFallback } from 'app-commons';
+import { ApiError } from 'app-commons/apiError';
 import { StakingEndpointsService } from '~staking/systems/Staking/services/StakingEndpointsService';
 
 interface CosmosProps {
@@ -48,6 +49,7 @@ export async function fetchStakingWithFallback<T>({
       : // Should not retry outside Mainnet
         [baseDomain];
 
+  let lastError: unknown;
   for (const [index, url] of fallbackPaths.entries()) {
     try {
       // If fallback is the same as the failed base request
@@ -67,7 +69,10 @@ export async function fetchStakingWithFallback<T>({
       clearTimeout(id);
 
       if (!response.ok) {
-        throw new Error(`Fetch failed with status: ${response.status}`);
+        throw new ApiError(
+          response.status,
+          response.statusText || `Request failed (HTTP ${response.status})`,
+        );
       }
 
       const responseJson = await response.json();
@@ -85,8 +90,9 @@ export async function fetchStakingWithFallback<T>({
       return responseJson;
     } catch (error) {
       console.warn(`Fetch to ${url} failed:`, error);
+      lastError = error;
       // Continue to the next URL
     }
   }
-  throw new Error('All fetch attempts failed.');
+  throw lastError ?? new Error('All fetch attempts failed.');
 }
