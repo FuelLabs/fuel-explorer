@@ -15,13 +15,13 @@ concurrency:
 jobs:
   tests-e2e:
     name: E2E Tests
-    runs-on: warp-ubuntu-latest-x64-8x
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
         shardIndex: [1, 2, 3, 4, 5]
         shardTotal: [5]
-    timeout-minutes: 20
+    timeout-minutes: 30
     env:
       TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
       TURBO_TEAM: ${{ secrets.TURBO_TEAM }}
@@ -99,7 +99,7 @@ jobs:
         run: pnpm node:stop
   merge-reports:
     name: Merge Playwright Reports
-    runs-on: warp-ubuntu-latest-x64-4x
+    runs-on: ubuntu-24.04
     needs: tests-e2e
     steps:
       - name: Checkout
@@ -133,7 +133,7 @@ jobs:
 
   tests-e2e-soft:
     name: E2E Tests Soft
-    runs-on: warp-ubuntu-latest-x64-4x
+    runs-on: ubuntu-24.04
     timeout-minutes: 14
     env:
       TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
@@ -217,7 +217,7 @@ jobs:
 
   tests-e2e-api-lite:
     name: E2E Tests api-lite
-    runs-on: warp-ubuntu-latest-x64-4x
+    runs-on: ubuntu-24.04
     timeout-minutes: 14
     permissions:
       contents: read
