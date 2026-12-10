@@ -15,7 +15,7 @@ concurrency:
 jobs:
   tests-e2e:
     name: E2E Tests
-    runs-on: ${{ vars.LARGE_RUNNER || 'ubuntu-latest' }}
+    runs-on: ${{ vars.LARGE_RUNNER || 'ubuntu-24.04' }}
     strategy:
       fail-fast: false
       matrix:
@@ -99,7 +99,7 @@ jobs:
         run: pnpm node:stop
   merge-reports:
     name: Merge Playwright Reports
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: tests-e2e
     steps:
       - name: Checkout
@@ -133,7 +133,7 @@ jobs:
 
   tests-e2e-soft:
     name: E2E Tests Soft
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 14
     env:
       TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
@@ -217,7 +217,7 @@ jobs:
 
   tests-e2e-api-lite:
     name: E2E Tests api-lite
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 14
     permissions:
       contents: read
