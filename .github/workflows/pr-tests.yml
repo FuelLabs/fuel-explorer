@@ -15,7 +15,7 @@ concurrency:
 jobs:
   tests-e2e:
     name: E2E Tests
-    runs-on: ${{ vars.LARGE_RUNNER || 'ubuntu-24.04' }}
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
