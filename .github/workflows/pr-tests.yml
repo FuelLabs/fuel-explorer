@@ -101,6 +101,8 @@ jobs:
     name: Merge Playwright Reports
     runs-on: warp-ubuntu-latest-x64-4x
     needs: tests-e2e
+    # Build the HTML report when shards fail too; that is when it is needed.
+    if: ${{ !cancelled() }}
     steps:
       - name: Checkout
         uses: actions/checkout@v3
@@ -122,7 +124,13 @@ jobs:
           merge-multiple: true
 
       - name: Merge Reports
-        run: npx playwright merge-reports --reporter html ./all-blob-reports
+        # Shards that fail before Playwright runs (e.g. a build error) upload no blob report.
+        run: |
+          if [ -z "$(ls -A all-blob-reports 2>/dev/null)" ]; then
+            echo "No blob reports to merge"
+            exit 0
+          fi
+          npx playwright merge-reports --reporter html ./all-blob-reports
 
       - name: Upload Merged HTML Report
         uses: actions/upload-artifact@v4
