@@ -1,6 +1,7 @@
 import { ApiService } from '~/services/api';
 
 import type { GQLSearchResult } from '@fuel-explorer/graphql';
+import { getQueryErrorDescription } from 'app-commons';
 import { useState } from 'react';
 import { SearchInput } from './SearchInput';
 import { styles } from './styles';
@@ -13,7 +14,7 @@ type SearchFormProps = {
 export function SearchForm({ className, autoFocus }: SearchFormProps) {
   const classes = styles();
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<boolean>(false);
+  const [error, setError] = useState<string | null>(null);
   const [results, setResults] = useState<GQLSearchResult | null | undefined>(
     undefined,
   );
@@ -25,12 +26,12 @@ export function SearchForm({ className, autoFocus }: SearchFormProps) {
 
       setResults(searchResponse);
       setLoading(false);
-      setError(false);
+      setError(null);
 
       return searchResponse;
     } catch (error) {
       console.error('Error searching:', error);
-      setError(true);
+      setError(getQueryErrorDescription(error));
       setLoading(false);
     }
   };
@@ -40,7 +41,7 @@ export function SearchForm({ className, autoFocus }: SearchFormProps) {
     if (loading) return;
     setResults(null);
     setLoading(true);
-    setError(false);
+    setError(null);
 
     const formData = new FormData(e.currentTarget);
     handleSearch(formData);

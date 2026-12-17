@@ -77,7 +77,7 @@ import { ApiService, queryKeys } from '../services';
 //   return useQuery({
 //     queryKey: queryKeys.statistics.general(),
 //     queryFn: () => sdk.statistics(),
-//     staleTime: 1000 * 30, // 30 seconds
+//     staleTime: 1000 * 30,
 //   });
 // };
 
@@ -95,7 +95,7 @@ import { ApiService, queryKeys } from '../services';
 //   return useQuery({
 //     queryKey: queryKeys.blocks.dashboard(),
 //     queryFn: () => sdk.getBlocksDashboard(),
-//     staleTime: 1000 * 30, // 30 seconds
+//     staleTime: 1000 * 30,
 //   });
 // };
 
@@ -191,7 +191,7 @@ export const useAccountBalances = (address: string) => {
     queryKey: queryKeys.accounts.balances(address),
     queryFn: () => ApiService.getAccountBalances(address),
     enabled: !!address,
-    staleTime: 1000 * 60 * 5, // 5 minutes
+    staleTime: 1000 * 30,
   });
 };
 
@@ -212,7 +212,7 @@ export const useAccountTransactions = (
     queryKey: queryKeys.accounts.transactions(address, params),
     queryFn: () => ApiService.getAccountTransactions(address, params),
     enabled: !!address,
-    staleTime: 1000 * 60 * 2, // 2 minutes
+    staleTime: 1000 * 30,
   });
 };
 

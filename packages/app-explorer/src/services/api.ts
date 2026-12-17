@@ -122,10 +122,7 @@ export class ApiService {
 
       const input = result.data;
 
-      const response = await sdk.search({ query: input.query }).catch((err) => {
-        console.error('Error in search:', err);
-        return { data: null };
-      });
+      const response = await sdk.search({ query: input.query });
 
       const searchResult = response?.data?.search ?? null;
       return searchResult;

@@ -1,8 +1,15 @@
+import { QueryErrorState } from 'app-commons';
 import { useAccountPredicate } from '~/hooks/useApi';
 import { AccountPredicate } from '../components/AccountPredicate/AccountPredicate';
 
 export function AccountPredicateSync({ id }: { id: string }) {
-  const { data: predicate, isLoading, error } = useAccountPredicate(id);
+  const {
+    data: predicate,
+    isLoading,
+    isFetching,
+    error,
+    refetch,
+  } = useAccountPredicate(id);
 
   if (isLoading) {
     return (
@@ -19,11 +26,12 @@ export function AccountPredicateSync({ id }: { id: string }) {
 
   if (error) {
     return (
-      <div className="text-center py-12">
-        <div className="text-red-500">
-          Error loading account predicate: {error.message}
-        </div>
-      </div>
+      <QueryErrorState
+        title="Couldn't load account predicate"
+        error={error}
+        onRetry={() => refetch()}
+        isRetrying={isFetching}
+      />
     );
   }
 

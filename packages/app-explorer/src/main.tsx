@@ -1,4 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { shouldRetryQuery } from 'app-commons/apiError';
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import { HelmetProvider } from 'react-helmet-async';
@@ -15,7 +16,6 @@ import {
   ThemeProvider,
   useTheme,
 } from './systems/Core/components/Theme/ThemeProvider';
-import { ApiError } from './systems/Core/utils/api';
 
 // Wrapper component to pass theme to FuelConnectProvider
 function FuelConnectProviderWithTheme({
@@ -32,14 +32,7 @@ const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
       staleTime: 1000 * 60 * 5, // 5 minutes
-      retry: (failureCount, error) => {
-        // A 4xx, 429 included, does not succeed on retry.
-        const status = error instanceof ApiError ? error.status : undefined;
-        if (status !== undefined && status >= 400 && status < 500) {
-          return false;
-        }
-        return failureCount < 2;
-      },
+      retry: shouldRetryQuery,
       retryDelay: (attemptIndex) => 1000 * 2 ** attemptIndex,
     },
   },

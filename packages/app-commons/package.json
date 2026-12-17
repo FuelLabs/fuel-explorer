@@ -13,6 +13,7 @@
     "./src/utils/dayjs": "./src/utils/dayjs.ts",
     "./src/utils/getStakingEnvironmentName": "./src/utils/getStakingEnvironmentName.ts",
     "./WarningToast": "./src/errors/WarningToast.ts",
+    "./apiError": "./src/utils/apiError.ts",
     "./getPausedContracts": "./src/hooks/usePausedContract/getPausedContracts.ts",
     "./usePausedContract": "./src/hooks/usePausedContract/usePausedContract.ts",
     "./safeWriteContract": "./src/hooks/useSafeWriteContract/safeWriteContract.ts",
@@ -34,6 +35,7 @@
         "./src/components/PausedContractDialogContent/PausedContractDialogContent.tsx"
       ],
       "WarningToast": ["./src/errors/WarningToast.ts"],
+      "apiError": ["./src/utils/apiError.ts"],
       "getPausedContracts": [
         "./src/hooks/usePausedContract/getPausedContracts.ts"
       ],

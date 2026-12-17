@@ -89,6 +89,10 @@ export default defineConfig({
         __dirname,
         '../app-commons/src/hooks/useSafeWriteContract/safeWriteContract',
       ),
+      'app-commons/apiError': path.resolve(
+        __dirname,
+        '../app-commons/src/utils/apiError',
+      ),
       'app-commons/': path.resolve(__dirname, '../app-commons/src/'),
       'app-commons': path.resolve(__dirname, '../app-commons/src'),
       'app-portal': path.resolve(__dirname, '../app-portal/src'),

@@ -1,6 +1,10 @@
 import { Alert, Button } from '@fuels/ui';
 import { IconInfoCircle, IconLink } from '@tabler/icons-react';
-import { IS_EXPLORER_ONLY, Routes as PortalRoutes } from 'app-commons';
+import {
+  IS_EXPLORER_ONLY,
+  Routes as PortalRoutes,
+  QueryErrorState,
+} from 'app-commons';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useAccountTransactions } from '~/hooks/useApi';
 import { EmptyTransactions } from '~/systems/Core/components/EmptyBlocks/EmptyTransactions';
@@ -28,6 +32,7 @@ export function AccountTransactionsSync({
     isLoading,
     isFetching,
     error,
+    refetch,
   } = useAccountTransactions(id, {
     cursor: _cursor || undefined,
     direction: _dir,
@@ -57,7 +62,7 @@ export function AccountTransactionsSync({
     </Alert>
   );
 
-  if (isLoading || isFetching) {
+  if (isLoading) {
     return (
       <>
         {BridgeWarning}
@@ -70,11 +75,12 @@ export function AccountTransactionsSync({
     return (
       <>
         {BridgeWarning}
-        <div className="text-center py-12">
-          <div className="text-red-500">
-            Error loading account transactions: {error.message}
-          </div>
-        </div>
+        <QueryErrorState
+          title="Couldn't load account transactions"
+          error={error}
+          onRetry={() => refetch()}
+          isRetrying={isFetching}
+        />
       </>
     );
   }

@@ -1,6 +1,7 @@
 import { GraphQLClient } from 'graphql-request';
 import { getSdk } from '../../../graphql/src/graphql/generated/sdk';
 import { getSdk as getSdkProvider } from '../../../graphql/src/graphql/generated/sdk-provider';
+import { apiErrorWrapper } from './graphqlError';
 
 // Environment variables
 const FUEL_INDEXER_API = import.meta.env.VITE_FUEL_INDEXER_API;
@@ -42,8 +43,8 @@ const providerClient = new GraphQLClient(FUEL_PROVIDER, {
 });
 
 // Create SDK instances
-export const sdk = getSdk(indexerClient);
-export const fuelCoreSdk = getSdkProvider(providerClient);
+export const sdk = getSdk(indexerClient, apiErrorWrapper);
+export const fuelCoreSdk = getSdkProvider(providerClient, apiErrorWrapper);
 
 // Export types for convenience
 export type { Sdk } from '../../../graphql/src/graphql/generated/sdk';

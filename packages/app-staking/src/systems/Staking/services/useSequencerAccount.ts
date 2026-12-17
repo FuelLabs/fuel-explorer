@@ -3,6 +3,7 @@ import type { HexAddress } from 'app-commons';
 import type { SequencerValidatorAddress } from '~staking/systems/Core';
 import { cosmosApi } from '~staking/systems/Core/utils/api';
 import { QUERY_KEYS } from '../../Core/utils/query';
+import { LIVE_STAKING_QUERY_OPTIONS } from '../../Core/utils/queryOptions';
 import type { ServiceOptions } from './types';
 
 type BaseAccount = {
@@ -50,6 +51,7 @@ export const useSequencerAccount = <T = AccountData>(
   options?: ServiceOptions<AccountData, Error, T>,
 ) => {
   return useQuery({
+    ...LIVE_STAKING_QUERY_OPTIONS,
     queryKey: QUERY_KEYS.sequencerAccount(address),
     queryFn: () => queryFn(address),
     enabled: !!address,

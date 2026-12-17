@@ -1,3 +1,4 @@
+export * from './apiError';
 export * from './asset';
 export * from './contractIds';
 export * from './dayjs';

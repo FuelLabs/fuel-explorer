@@ -4,6 +4,7 @@ import type { Pagination } from '~staking/systems/Core/types/pagination';
 import type { Validator } from '~staking/systems/Staking/types/validators';
 import { cosmosApi } from '../../Core/utils/api';
 import { QUERY_KEYS } from '../../Core/utils/query';
+import { LIVE_STAKING_QUERY_OPTIONS } from '../../Core/utils/queryOptions';
 import type { ServiceOptions } from './types';
 
 export type ReturnProps = {
@@ -40,6 +41,7 @@ export const useValidators = (
   const previousPage = page && previousKeys[page];
 
   const query = useQuery({
+    ...LIVE_STAKING_QUERY_OPTIONS,
     queryKey: QUERY_KEYS.validators(page),
     queryFn: () => queryFn({ pageParam: page }),
     ...options,

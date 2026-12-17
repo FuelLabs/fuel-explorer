@@ -1,4 +1,4 @@
-import { IconButton, VStack } from '@fuels/ui';
+import { IconButton, Text, VStack } from '@fuels/ui';
 import { IconRefresh } from '@tabler/icons-react';
 import { useModal } from 'connectkit';
 import { type Variants, motion } from 'framer-motion';
@@ -164,6 +164,10 @@ export const TransactionHistory = () => {
           exit="closed"
           className="flex flex-col"
         >
+          <Text size="2" color="gray" className="mt-2 mb-1 pr-8">
+            Transactions sent on Ethereum show up here once Ethereum finalizes
+            their block, usually about 15–20 minutes after you send them.
+          </Text>
           {shouldShowList && (
             <>
               <div className="flex relative">

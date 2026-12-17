@@ -4,10 +4,12 @@ import type {
   Maybe,
 } from '@fuel-explorer/graphql';
 import { useQuery } from '@tanstack/react-query';
+import { QueryErrorState } from 'app-commons';
 import { Helmet } from 'react-helmet-async';
 import { Navigate, useParams, useSearchParams } from 'react-router-dom';
 import { BlockScreenAdvanced } from '~/systems/Block/components/BlockScreenAdvanced';
 import { BlockScreenSimple } from '~/systems/Block/components/BlockScreenSimple';
+import { isLoadFailure } from '~/systems/Core/utils/isLoadFailure';
 import { ApiService } from '../services/api';
 
 function BlockContent({
@@ -77,14 +79,13 @@ export function BlockPage() {
     data: blockData,
     isLoading: blockLoading,
     error: blockError,
+    isFetching: blockFetching,
+    refetch: refetchBlock,
   } = useQuery({
     queryKey: ['block', id],
     queryFn: () => ApiService.fetchBlock(id),
-    retry: (failureCount, error: Error) => {
-      if (error?.message?.includes('404')) return false;
-      return failureCount < 3;
-    },
   });
+  const isBlockLoadFailure = isLoadFailure(blockError);
 
   // Fetch block transactions (only for simple mode)
   const { data: transactionsData, isLoading: transactionsLoading } = useQuery({
@@ -113,36 +114,30 @@ export function BlockPage() {
     );
   }
 
+  if (isBlockLoadFailure) {
+    return (
+      <>
+        <Helmet>
+          <title>Error - Fuel Explorer</title>
+        </Helmet>
+        <QueryErrorState
+          title="Couldn't load block details"
+          error={blockError}
+          onRetry={() => refetchBlock()}
+          isRetrying={blockFetching}
+        />
+      </>
+    );
+  }
+
   // Handle not found
-  if (!blockData?.block || blockError?.message?.includes('404')) {
+  if (!blockData?.block) {
     return (
       <>
         <Helmet>
           <title>Block Not Found - Fuel Explorer</title>
         </Helmet>
         <BlockNotFound />
-      </>
-    );
-  }
-
-  // Handle other errors
-  if (blockError) {
-    return (
-      <>
-        <Helmet>
-          <title>Error - Fuel Explorer</title>
-        </Helmet>
-        <div className="text-center py-12">
-          <h2 className="text-2xl font-semibold text-red-600 mb-2">Error</h2>
-          <p className="text-gray-600">Failed to load block details</p>
-          <button
-            onClick={() => window.location.reload()}
-            type="button"
-            className="mt-4 px-4 py-2 bg-blue-500 text-white rounded hover:bg-blue-600"
-          >
-            Retry
-          </button>
-        </div>
       </>
     );
   }

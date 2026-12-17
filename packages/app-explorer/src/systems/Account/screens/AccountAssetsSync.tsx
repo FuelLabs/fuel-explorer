@@ -1,3 +1,4 @@
+import { QueryErrorState } from 'app-commons';
 import { useAccountBalances } from '~/hooks/useApi';
 import { AccountAssets } from '../components/AccountAssets/AccountAssets';
 import { AccountAssetsLoader } from '../components/AccountAssets/AccountAssetsLoader';
@@ -12,19 +13,21 @@ export function AccountAssetsSync({ id }: AccountAssetsProps) {
     isLoading,
     isFetching,
     error,
+    refetch,
   } = useAccountBalances(id);
 
-  if (isLoading || isFetching) {
+  if (isLoading) {
     return <AccountAssetsLoader />;
   }
 
   if (error) {
     return (
-      <div className="text-center py-12">
-        <div className="text-red-500">
-          Error loading account balances: {error.message}
-        </div>
-      </div>
+      <QueryErrorState
+        title="Couldn't load account balances"
+        error={error}
+        onRetry={() => refetch()}
+        isRetrying={isFetching}
+      />
     );
   }
 
