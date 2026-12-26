@@ -4,6 +4,7 @@ import { type RequestHandler, createBootServer } from './bootServer';
 import { HotKeys } from './hot/HotKeys';
 import { Index } from './index/Index';
 import { createApp } from './server';
+import { OverloadedError } from './util/Gate';
 
 function fakeCtx(overrides: Partial<Parameters<typeof createApp>[0]> = {}) {
   const index = new Index(':memory:');
@@ -83,6 +84,23 @@ describe('createApp maskedErrors', () => {
     process.env.NODE_ENV = 'production';
     const json = await queryPredicateWithThrowingIndex();
     expect(JSON.stringify(json.errors)).not.toContain('leaked-secret-detail');
+  });
+
+  it('answers an overload with a 503 and a readable message in production', async () => {
+    process.env.NODE_ENV = 'production';
+    const store = {
+      get: async () => {
+        throw new OverloadedError('block loads');
+      },
+    } as any;
+    const { yoga } = createApp(fakeCtx({ store }));
+    const res = await yoga.fetch('http://x/graphql', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ query: '{ block(height: "1") { id } }' }),
+    });
+    expect(res.status).toBe(503);
+    expect((await res.json()).errors[0].message).toMatch(/busy/);
   });
 
   it('surfaces the original resolver error message outside production', async () => {

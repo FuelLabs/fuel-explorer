@@ -94,6 +94,9 @@ export class TipTracker {
       console.error(
         `TipTracker: tick ${this.active.id} still running after ${stalledFor}ms, abandoning it and retrying`,
       );
+      // An abandoned tick never reports its own lag, and falling behind is
+      // exactly when backfill has to be paused.
+      this.opts.onLag?.(this.fuelCoreTip - this.servedTip);
     }
     const id = this.nextId++;
     this.active = { id, startedAt: Date.now() };
@@ -114,7 +117,7 @@ export class TipTracker {
           const start =
             this.servedTip === 0 ? this.fuelCoreTip : this.servedTip + 1;
           const end = Math.min(this.fuelCoreTip, start + batchSize - 1);
-          const blocks = await this.opts.store.getRange(start, end);
+          const blocks = await this.opts.store.getRange(start, end, 'system');
           if (abandoned()) return;
           let sawMissing = false;
           for (let h = start; h <= end; h++) {

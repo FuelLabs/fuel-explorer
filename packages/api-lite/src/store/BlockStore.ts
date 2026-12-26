@@ -1,10 +1,20 @@
-import { promises as fs, mkdirSync, readdirSync, statSync } from 'node:fs';
+import {
+  promises as fs,
+  mkdirSync,
+  readdirSync,
+  rmSync,
+  statSync,
+} from 'node:fs';
 import { join } from 'node:path';
-import { gunzipSync, gzipSync } from 'node:zlib';
+import { promisify } from 'node:util';
+import { gunzipSync, gzip } from 'node:zlib';
 import { LRUCache } from 'lru-cache';
 import type { GQLBlock } from '~/graphql/generated/sdk-provider';
 import { BlockNotFound, MAX_BLOCK_BYTES } from '../s3/S3BlockSource';
+import { Gate, OverloadedError } from '../util/Gate';
 import type { DecodePool } from './DecodeWorkerPool';
+
+const gzipAsync = promisify(gzip);
 
 // `json` and `gz` are present when a worker already serialised the block.
 type Loaded = { block: GQLBlock; json?: string; gz?: Buffer };
@@ -40,7 +50,15 @@ type Opts = {
    * Default 30s; a test can lower it.
    */
   loadTimeoutMs?: number;
+  /** User loads allowed to wait for a slot before new ones are refused. */
+  maxQueuedLoads?: number;
 };
+
+/**
+ * Who a load is for. Each lane has its own slots, so requests paging through
+ * old blocks cannot starve the tip tracker and backfill.
+ */
+export type Lane = 'user' | 'system';
 
 // A load that never settles used to keep its `inflight` entry forever, so
 // every later request for that height was handed the same dead promise and
@@ -48,6 +66,22 @@ type Opts = {
 // heights and hung identically. Bounding the slot turns "never settles" into
 // "absent", which the callers already handle.
 const DEFAULT_LOAD_TIMEOUT_MS = 30_000;
+
+// `concurrency` bounds one range; this lets two users load a page at once.
+const USER_SLOTS_FACTOR = 2;
+const MAX_QUEUED_USER_LOADS = 400;
+const MAX_USER_LOAD_WAIT_MS = 10_000;
+
+// An abandoned load keeps its slot while it is still running, or retries would
+// pile new work on a source that is already slow. This is the backstop for one
+// that never settles at all.
+const SLOT_HARD_LIMIT_FACTOR = 4;
+
+// Signature patches waiting to be written. Past this they are dropped: the
+// signature is fetched again the next time the block is viewed.
+const MAX_PENDING_PATCHES = 200;
+
+const STAT_BATCH = 64;
 
 // A decoded GQLBlock's real V8 heap footprint (nested objects/arrays/strings
 // for every tx, input, output, receipt) runs well above its
@@ -81,7 +115,14 @@ const FALLBACK_LOG_INTERVAL_MS = 60_000;
 export class BlockStore {
   private readonly memory: LRUCache<number, GQLBlock>;
   private readonly memorySizes = new Map<number, number>();
-  private readonly inflight = new Map<number, Promise<GQLBlock | null>>();
+  private readonly inflight: Record<
+    Lane,
+    Map<number, Promise<GQLBlock | null>>
+  > = { user: new Map(), system: new Map() };
+  private readonly gates: Record<Lane, Gate>;
+  private readonly pendingPatches = new Set<number>();
+  private patching = false;
+  private tmpSeq = 0;
   private readonly blocksDir: string;
   // Insertion-ordered: oldest write is always first. Kept in sync with disk by
   // writeDisk (add/update) and evictOverflow/evictDisk (remove), so eviction
@@ -105,6 +146,15 @@ export class BlockStore {
         this.memorySizes.delete(key);
       },
     });
+    this.gates = {
+      user: new Gate({
+        name: 'block loads',
+        limit: opts.concurrency * USER_SLOTS_FACTOR,
+        maxQueue: opts.maxQueuedLoads ?? MAX_QUEUED_USER_LOADS,
+        maxWaitMs: MAX_USER_LOAD_WAIT_MS,
+      }),
+      system: new Gate({ name: 'system loads', limit: opts.concurrency }),
+    };
     this.blocksDir = join(opts.dataDir, 'blocks');
     mkdirSync(this.blocksDir, { recursive: true });
     this.scanDiskBytesSync();
@@ -113,7 +163,7 @@ export class BlockStore {
   // Synchronous on-disk scan run once at construction so the running byte
   // total starts accurate for whatever the volume already holds (e.g. after
   // a restart). Only `<digits>.json` and `<digits>.json.gz` files count;
-  // `.tmp` files from an interrupted write are ignored. A height can briefly
+  // `.tmp` files from an interrupted write are deleted. A height can briefly
   // have both extensions on disk (a crash between writeDisk's rename and its
   // legacy unlink), so entries are grouped by height with sizes summed;
   // mtime is the max of the group so a just-rewritten height still sorts as
@@ -127,6 +177,10 @@ export class BlockStore {
     }
     const groups = new Map<number, { size: number; mtime: number }>();
     for (const n of names) {
+      if (n.endsWith('.tmp')) {
+        rmSync(join(this.blocksDir, n), { force: true });
+        continue;
+      }
       const m = /^(\d+)\.json(\.gz)?$/.exec(n);
       if (!m) continue;
       try {
@@ -163,15 +217,47 @@ export class BlockStore {
     );
   }
 
-  async get(height: number): Promise<GQLBlock | null> {
+  has(height: number): boolean {
+    return this.memory.has(height);
+  }
+
+  async get(height: number, lane: Lane = 'user'): Promise<GQLBlock | null> {
     const hit = this.memory.get(height);
     if (hit) return hit;
-    const pending = this.inflight.get(height);
+    const inflight = this.inflight[lane];
+    const pending = inflight.get(height);
     if (pending) return pending;
+    const p = this.loadWithSlot(height, lane).finally(() => {
+      // Only clear our own slot: a load that outlived its timeout and settles
+      // late must not evict the fresh load a later caller has started.
+      if (inflight.get(height) === p) inflight.delete(height);
+    });
+    inflight.set(height, p);
+    return p;
+  }
+
+  private async loadWithSlot(
+    height: number,
+    lane: Lane,
+  ): Promise<GQLBlock | null> {
+    const release = await this.gates[lane].acquire();
+    // The other lane may have loaded it while this one waited.
+    const hit = this.memory.get(height);
+    if (hit) {
+      release();
+      return hit;
+    }
+    // The clock starts here, not when the load was queued.
     const timeoutMs = this.opts.loadTimeoutMs ?? DEFAULT_LOAD_TIMEOUT_MS;
+    const hardLimit = setTimeout(release, timeoutMs * SLOT_HARD_LIMIT_FACTOR);
+    hardLimit.unref();
+    const load = this.load(height).finally(() => {
+      clearTimeout(hardLimit);
+      release();
+    });
     let timer: NodeJS.Timeout | undefined;
-    const p = Promise.race([
-      this.load(height),
+    return Promise.race([
+      load,
       new Promise<null>((resolve) => {
         timer = setTimeout(() => {
           console.error(
@@ -180,17 +266,15 @@ export class BlockStore {
           resolve(null);
         }, timeoutMs);
       }),
-    ]).finally(() => {
-      if (timer) clearTimeout(timer);
-      // Only clear our own slot: a load that outlived its timeout and settles
-      // late must not evict the fresh load a later caller has started.
-      if (this.inflight.get(height) === p) this.inflight.delete(height);
-    });
-    this.inflight.set(height, p);
-    return p;
+    ]).finally(() => clearTimeout(timer));
   }
 
-  async getRange(from: number, to: number): Promise<(GQLBlock | null)[]> {
+  /** Throws OverloadedError when refused; any other failure becomes null. */
+  async getRange(
+    from: number,
+    to: number,
+    lane: Lane = 'user',
+  ): Promise<(GQLBlock | null)[]> {
     const heights: number[] = [];
     for (let h = from; h <= to; h++) heights.push(h);
     const out: (GQLBlock | null)[] = new Array(heights.length).fill(null);
@@ -199,8 +283,13 @@ export class BlockStore {
       while (next < heights.length) {
         const i = next++;
         try {
-          out[i] = await this.get(heights[i]);
+          out[i] = await this.get(heights[i], lane);
         } catch (e) {
+          if (e instanceof OverloadedError) {
+            // The caller is refused, so the other workers stop here too.
+            next = heights.length;
+            throw e;
+          }
           const err = e as Partial<Error> & { cause?: { code?: unknown } };
           const name = err.name ?? 'Error';
           const message = err.message ?? String(e);
@@ -235,56 +324,92 @@ export class BlockStore {
       __typename: 'PoAConsensus',
       signature,
     };
-    this.writeDisk(height, JSON.stringify(block)).catch((e) =>
-      console.error('BlockStore.patchConsensus: writeDisk failed', e),
-    );
+    if (this.pendingPatches.size >= MAX_PENDING_PATCHES) return;
+    this.pendingPatches.add(height);
+    if (!this.patching) void this.flushPatches();
   }
 
-  // Backstop: re-derives the tracked total from what's actually on disk (in
-  // case anything drifted) before evicting. Safe to call on an interval and
-  // once at boot; the hot path (writeDisk) evicts synchronously on its own
-  // and does not depend on this running.
-  async evictDisk(): Promise<number> {
-    const names = await fs.readdir(this.blocksDir);
-    const stats = await Promise.all(
-      names.map(async (n) => {
-        const m = /^(\d+)\.json(\.gz)?$/.exec(n);
-        if (!m) return null;
+  // One rewrite at a time: each one serialises a whole block on the main
+  // thread, and a page of old blocks asks for up to 50 of them at once.
+  private async flushPatches(): Promise<void> {
+    this.patching = true;
+    try {
+      for (const height of this.pendingPatches) {
+        this.pendingPatches.delete(height);
+        const block = this.memory.get(height);
+        if (!block) continue;
         try {
-          const st = await fs.stat(join(this.blocksDir, n));
-          return { height: Number(m[1]), size: st.size, mtime: st.mtimeMs };
-        } catch {
-          return null;
+          await this.writeDisk(height, JSON.stringify(block));
+        } catch (e) {
+          console.error('BlockStore.patchConsensus: writeDisk failed', e);
         }
-      }),
-    );
-    // A height can briefly have both `.json` and `.json.gz` on disk (a crash
-    // between writeDisk's rename and its legacy unlink), so group by height
-    // with sizes summed rather than letting the second entry overwrite the
-    // first; mtime is the max of the group.
-    const groups = new Map<number, { size: number; mtime: number }>();
-    for (const e of stats) {
-      if (!e) continue;
-      const g = groups.get(e.height);
-      if (g) {
-        g.size += e.size;
-        g.mtime = Math.max(g.mtime, e.mtime);
-      } else {
-        groups.set(e.height, { size: e.size, mtime: e.mtime });
       }
+    } finally {
+      this.patching = false;
     }
-    const entries = [...groups.entries()]
-      .map(([height, g]) => ({ height, ...g }))
-      .sort((a, b) => a.mtime - b.mtime);
-    this.diskSizes.clear();
-    this.diskBytesTotal = 0;
-    for (const e of entries) {
-      this.diskSizes.set(e.height, e.size);
-      this.diskBytesTotal += e.size;
+  }
+
+  // Backstop: reconciles the tracked entries with what's actually on disk (in
+  // case anything drifted) before evicting. Only files this store is not
+  // already tracking are stat'ed, a few at a time: a cache full of small old
+  // blocks holds a very large number of files, and stat'ing all of them at
+  // once took seconds of main-thread time and hundreds of MB.
+  async evictDisk(): Promise<number> {
+    const trackedBefore = [...this.diskSizes.keys()];
+    const untracked: string[] = [];
+    const onDisk = new Set<number>();
+    for await (const { name } of await fs.opendir(this.blocksDir, {
+      bufferSize: 1024,
+    })) {
+      const m = /^(\d+)\.json(\.gz)?$/.exec(name);
+      if (!m) continue;
+      const height = Number(m[1]);
+      onDisk.add(height);
+      if (!this.diskSizes.has(height)) untracked.push(name);
+    }
+    for (const height of trackedBefore) {
+      const size = this.diskSizes.get(height);
+      if (size == null || onDisk.has(height)) continue;
+      // Written since the listing passed it, or really gone.
+      if (await this.onDisk(height)) continue;
+      if (this.diskSizes.delete(height)) this.diskBytesTotal -= size;
+    }
+    const found = new Map<number, number>();
+    for (let i = 0; i < untracked.length; i += STAT_BATCH) {
+      await Promise.all(
+        untracked.slice(i, i + STAT_BATCH).map(async (name) => {
+          try {
+            const { size } = await fs.stat(join(this.blocksDir, name));
+            const height = Number.parseInt(name, 10);
+            found.set(height, (found.get(height) ?? 0) + size);
+          } catch {
+            /* removed since the listing */
+          }
+        }),
+      );
+    }
+    // Files from outside this store have no place in its write order, so they
+    // are appended rather than rebuilding the order around them.
+    for (const [height, size] of found) {
+      if (this.diskSizes.has(height)) continue;
+      this.diskSizes.set(height, size);
+      this.diskBytesTotal += size;
     }
     const before = this.diskSizes.size;
     await this.evictOverflow();
     return before - this.diskSizes.size;
+  }
+
+  private async onDisk(height: number): Promise<boolean> {
+    for (const path of [this.gzPath(height), this.legacyPath(height)]) {
+      try {
+        await fs.access(path);
+        return true;
+      } catch {
+        /* try the next name */
+      }
+    }
+    return false;
   }
 
   // Evicts the oldest tracked disk entries (insertion order in `diskSizes`)
@@ -454,16 +579,19 @@ export class BlockStore {
     }
   }
 
-  private async writeDisk(
-    height: number,
-    json: string,
-    // Level 1: without a pool this gzip runs on the request thread.
-    gz: Buffer = gzipSync(json, { level: 1 }),
-  ) {
+  private async writeDisk(height: number, json: string, compressed?: Buffer) {
+    const gz = compressed ?? (await gzipAsync(json, { level: 1 }));
     const size = gz.length;
-    const tmp = `${this.gzPath(height)}.tmp`;
-    await fs.writeFile(tmp, gz);
-    await fs.rename(tmp, this.gzPath(height));
+    // Unique per write: a load and a signature patch can write one height at
+    // the same time, and sharing a name lets one rename the other's file away.
+    const tmp = `${this.gzPath(height)}.${this.tmpSeq++}.tmp`;
+    try {
+      await fs.writeFile(tmp, gz);
+      await fs.rename(tmp, this.gzPath(height));
+    } catch (e) {
+      await fs.rm(tmp, { force: true });
+      throw e;
+    }
     try {
       await fs.unlink(this.legacyPath(height));
     } catch {
