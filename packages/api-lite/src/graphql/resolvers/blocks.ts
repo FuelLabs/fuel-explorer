@@ -1,6 +1,7 @@
 import { GraphQLError } from 'graphql';
 import type { GQLBlock } from '~/graphql/generated/sdk-provider';
 import Block from '~/infra/dao/Block';
+import { Gate } from '../../util/Gate';
 import type { AppContext } from '../context';
 import {
   type PageArgs,
@@ -109,6 +110,17 @@ export async function resolveHeight(
   return ctx.client.heightForBlock(id);
 }
 
+// A page holds every one of its decoded blocks until it is rendered, so the
+// number of pages loading at once is what bounds memory: 50 of the largest
+// blocks take about 275 MB of heap. Pages already in memory, such as the home
+// page's latest blocks, skip the queue.
+const coldPages = new Gate({
+  name: 'block pages',
+  limit: 2,
+  maxQueue: 40,
+  maxWaitMs: 10_000,
+});
+
 export const blockResolvers = {
   Query: {
     async block(
@@ -146,18 +158,23 @@ export const blockResolvers = {
         if (hi < 0) return emptyConnection();
         lo = Math.max(0, hi - size + 1);
       }
-      const blocks = (await ctx.store.getRange(lo, hi))
-        .filter((b): b is GQLBlock => b != null)
-        .reverse();
-      await withSignatures(ctx, blocks);
-      const items = blocks.map((b) => ({
-        ...toRenderedBlockNode(b),
-        cursor: String(b.height),
-      }));
-      return connection(items, {
-        hasNextPage: hi < tip,
-        hasPreviousPage: lo > 0,
-      });
+      const renderPage = async () => {
+        const blocks = (await ctx.store.getRange(lo, hi))
+          .filter((b): b is GQLBlock => b != null)
+          .reverse();
+        await withSignatures(ctx, blocks);
+        const items = blocks.map((b) => ({
+          ...toRenderedBlockNode(b),
+          cursor: String(b.height),
+        }));
+        return connection(items, {
+          hasNextPage: hi < tip,
+          hasPreviousPage: lo > 0,
+        });
+      };
+      for (let h = lo; h <= hi; h++)
+        if (!ctx.store.has(h)) return coldPages.run(renderPage);
+      return renderPage();
     },
   },
 };

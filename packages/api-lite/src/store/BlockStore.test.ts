@@ -2,9 +2,11 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  promises,
   readFileSync,
   readdirSync,
   statSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -12,6 +14,7 @@ import { join } from 'node:path';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { sampleBlockBytes, sampleFee } from '../../test/helpers/sampleBlock';
 import { BlockNotFound, MAX_BLOCK_BYTES } from '../s3/S3BlockSource';
+import { OverloadedError } from '../util/Gate';
 import { BlockStore } from './BlockStore';
 import { DecodeWorkerPool } from './DecodeWorkerPool';
 
@@ -621,22 +624,13 @@ describe('BlockStore', () => {
   });
 
   it('writes a gzip file at level 1 that round-trips to the original block', async () => {
-    // require(), not import: swc's namespace-import interop copies exports, so a spy on it misses BlockStore's calls.
-    const zlib = require('node:zlib');
-    const gzipSpy = jest.spyOn(zlib, 'gzipSync');
-    try {
-      const { store } = makeStore();
-      const decoded = await store.get(77);
-      expect(gzipSpy).toHaveBeenCalledTimes(1);
-      expect(gzipSpy.mock.calls[0][1]).toEqual({ level: 1 });
-
-      const dataDir = (store as any).opts.dataDir;
-      const gz = readFileSync(join(dataDir, 'blocks', '77.json.gz'));
-      const roundTripped = JSON.parse(gunzipSync(gz).toString('utf8'));
-      expect(roundTripped).toEqual(decoded);
-    } finally {
-      gzipSpy.mockRestore();
-    }
+    const { store } = makeStore();
+    const decoded = await store.get(77);
+    const dataDir = (store as any).opts.dataDir;
+    const gz = readFileSync(join(dataDir, 'blocks', '77.json.gz'));
+    // The gzip header's XFL byte is 4 for the fastest level.
+    expect(gz[8]).toBe(4);
+    expect(JSON.parse(gunzipSync(gz).toString('utf8'))).toEqual(decoded);
   });
 
   it('getRange stores null at a failing height and keeps the rest of the range', async () => {
@@ -870,5 +864,152 @@ describe('BlockStore.get when a load never settles', () => {
     } finally {
       errors.mockRestore();
     }
+  });
+});
+
+describe('BlockStore under load', () => {
+  const tick = (ms = 5) => new Promise((r) => setTimeout(r, ms));
+
+  function slowStore(
+    overrides: Partial<ConstructorParameters<typeof BlockStore>[0]> = {},
+  ) {
+    const state = { active: 0, peak: 0, started: [] as number[] };
+    const waiting: (() => void)[] = [];
+    const { store } = makeStore({
+      loader: async (h: number) => {
+        state.started.push(h);
+        state.active += 1;
+        state.peak = Math.max(state.peak, state.active);
+        await new Promise<void>((r) => waiting.push(r));
+        state.active -= 1;
+        return fakeBlock(h);
+      },
+      ...overrides,
+    });
+    const releaseAll = () => {
+      for (const r of waiting.splice(0)) r();
+    };
+    return { store, state, releaseAll };
+  }
+
+  it('caps source calls across every concurrent caller, not per caller', async () => {
+    const { store, state, releaseAll } = slowStore();
+    const pages = Promise.all([
+      ...Array.from({ length: 10 }, (_, i) =>
+        store.getRange(i * 10, i * 10 + 9),
+      ),
+      ...Array.from({ length: 50 }, (_, i) => store.get(1000 + i)),
+    ]);
+    let done = false;
+    void pages.then(() => {
+      done = true;
+    });
+    while (!done) {
+      releaseAll();
+      await tick(1);
+    }
+    expect(state.peak).toBe(8);
+    expect(state.started.length).toBe(150);
+  });
+
+  it('keeps the cap while timed-out loads are still running underneath', async () => {
+    const errors = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const { store, state } = slowStore({ loadTimeoutMs: 40 });
+      expect(
+        await Promise.all([1, 2, 3, 4, 5, 6, 7, 8].map((h) => store.get(h))),
+      ).toEqual(Array(8).fill(null));
+      const retry = store.get(1);
+      await tick(30);
+      expect(state.active).toBe(8);
+      // The hard limit frees the slots of loads that never settle.
+      await tick(150);
+      expect(state.started.length).toBe(9);
+      expect(await retry).toBeNull();
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
+  it('loads for the tip while user loads fill every slot and the queue', async () => {
+    const { store, state, releaseAll } = slowStore();
+    const users = Array.from({ length: 30 }, (_, i) => store.get(i));
+    await tick();
+    const tip = store.getRange(500, 501, 'system');
+    await tick();
+    expect(state.started).toEqual(expect.arrayContaining([500, 501]));
+    let done = false;
+    void Promise.all([tip, ...users]).then(() => {
+      done = true;
+    });
+    while (!done) {
+      releaseAll();
+      await tick(1);
+    }
+    expect((await tip).map((b) => b?.height)).toEqual(['500', '501']);
+  });
+
+  it('refuses loads past the queue limit instead of reporting them missing', async () => {
+    const { store, releaseAll } = slowStore({ maxQueuedLoads: 2 });
+    const accepted = Array.from({ length: 10 }, (_, h) => store.get(h));
+    await tick();
+    await expect(store.get(20)).rejects.toBeInstanceOf(OverloadedError);
+    await expect(store.getRange(21, 22)).rejects.toBeInstanceOf(
+      OverloadedError,
+    );
+    let done = false;
+    void Promise.all(accepted).then(() => {
+      done = true;
+    });
+    while (!done) {
+      releaseAll();
+      await tick(1);
+    }
+  });
+
+  it('writes concurrent signature patches of one height without losing the file', async () => {
+    const errors = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const { store } = makeStore();
+      await store.get(5);
+      for (let i = 0; i < 50; i++) store.patchConsensus(5, `0x${i}`);
+      await tick(50);
+      expect(errors).not.toHaveBeenCalled();
+      const dir = join((store as any).opts.dataDir, 'blocks');
+      expect(readdirSync(dir)).toEqual(['5.json.gz']);
+      const saved = JSON.parse(
+        gunzipSync(readFileSync(join(dir, '5.json.gz'))).toString('utf8'),
+      );
+      expect(saved.consensus.signature).toBe('0x49');
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
+  it('evictDisk forgets a tracked file that is gone and does not stat known ones', async () => {
+    const { store } = makeStore();
+    await store.getRange(1, 5);
+    const dir = join((store as any).opts.dataDir, 'blocks');
+    unlinkSync(join(dir, '3.json.gz'));
+    const stat = jest.spyOn(promises, 'stat');
+    try {
+      await store.evictDisk();
+      expect(stat).not.toHaveBeenCalled();
+    } finally {
+      stat.mockRestore();
+    }
+    const sizes: Map<number, number> = (store as any).diskSizes;
+    expect([...sizes.keys()].sort()).toEqual([1, 2, 4, 5]);
+    expect((store as any).diskBytesTotal).toBe(
+      [...sizes.values()].reduce((a, b) => a + b, 0),
+    );
+  });
+
+  it('deletes temporary files left by an interrupted write at startup', () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'bs-tmp-'));
+    mkdirSync(join(dataDir, 'blocks'));
+    writeFileSync(join(dataDir, 'blocks', '9.json.gz.3.tmp'), 'partial');
+    makeStore({ dataDir });
+    expect(readdirSync(join(dataDir, 'blocks'))).toEqual([]);
   });
 });

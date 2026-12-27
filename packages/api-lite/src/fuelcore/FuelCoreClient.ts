@@ -45,7 +45,18 @@ export type AssetDetails = {
 const ASSET_DETAILS_QUERY =
   'query($id: AssetId!) { assetDetails(id: $id) { contractId subId totalSupply } }';
 
+// Signatures are decoration, and they share the node's rate limit with the
+// lookups pages cannot do without, so they back off when the node refuses us.
+const SIGNATURE_BACKOFF_MS = 10_000;
+
+class NodeUnavailable extends Error {
+  constructor(status: number) {
+    super(`fuel-core: HTTP ${status}, body is not JSON`);
+  }
+}
+
 export class FuelCoreClient {
+  private signaturesPausedUntil = 0;
   private static readonly ASSET_DETAILS_CACHE_MAX = 1000;
 
   private readonly assetDetailsCache = new Map<
@@ -66,10 +77,15 @@ export class FuelCoreClient {
       body: JSON.stringify({ query, variables }),
       signal: AbortSignal.timeout(15_000),
     });
-    const json = (await res.json()) as {
-      data?: T;
-      errors?: { message: string }[];
-    };
+    let json: { data?: T; errors?: { message: string }[] };
+    try {
+      json = (await res.json()) as typeof json;
+    } catch (e) {
+      if ((e as Error).name !== 'SyntaxError') throw e;
+      // A proxy in front of the node answers with an HTML page when it is
+      // rate limiting or the node is unreachable; the status says which.
+      throw new NodeUnavailable(res.status);
+    }
     if (json.errors?.length)
       throw new Error(
         `fuel-core: ${json.errors.map((e) => e.message).join('; ')}`,
@@ -235,6 +251,7 @@ export class FuelCoreClient {
     heights: number[],
   ): Promise<Map<number, { id: string; signature: string | null }>> {
     const result = new Map<number, { id: string; signature: string | null }>();
+    if (Date.now() < this.signaturesPausedUntil) return result;
     try {
       for (let i = 0; i < heights.length; i += 20) {
         const chunk = heights.slice(i, i + 20);
@@ -267,7 +284,11 @@ export class FuelCoreClient {
       }
       return result;
     } catch (e) {
-      console.error('FuelCoreClient.blockSignatures failed', e);
+      if (e instanceof NodeUnavailable)
+        this.signaturesPausedUntil = Date.now() + SIGNATURE_BACKOFF_MS;
+      console.error(
+        `FuelCoreClient.blockSignatures failed: ${(e as Error).message}`,
+      );
       return new Map();
     }
   }

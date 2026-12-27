@@ -383,33 +383,40 @@ export class Index {
       block.transactions.forEach((tx, i) => {
         part.tx.run(height, i, blob(tx.id));
         for (const a of accountsOf(tx)) part.acct.run(blob(a), height, i);
-        for (const input of (tx.inputs ?? []) as any[]) {
-          if (
-            input.__typename === 'InputCoin' &&
-            input.predicate &&
-            input.predicate !== '0x'
-          )
-            this.stmts.pred.run(blob(input.owner), blob(input.predicate));
-        }
-        for (const output of (tx.outputs ?? []) as any[]) {
-          if (output.__typename === 'ContractCreated')
-            this.stmts.contract.run(blob(output.contract), height);
-        }
-        const receipts = ((tx.status as any)?.receipts ?? []) as any[];
-        for (const r of receipts) {
-          if (r.receiptType === 'MINT' && r.id && r.subId) {
-            const assetId = hash(concat([r.id, r.subId]));
-            this.stmts.asset.run(
-              blob(assetId),
-              blob(r.id),
-              blob(r.subId),
-              height,
-            );
-          }
-        }
+        this.writeTxEntities(tx, height);
       });
     });
     run();
+  }
+
+  /** Only what outlives retention: predicates, contracts and assets. */
+  writeEntities(block: GQLBlock): void {
+    const height = Number(block.height);
+    this.db.transaction(() => {
+      for (const tx of block.transactions) this.writeTxEntities(tx, height);
+    })();
+  }
+
+  private writeTxEntities(tx: GQLTransaction, height: number): void {
+    for (const input of (tx.inputs ?? []) as any[]) {
+      if (
+        input.__typename === 'InputCoin' &&
+        input.predicate &&
+        input.predicate !== '0x'
+      )
+        this.stmts.pred.run(blob(input.owner), blob(input.predicate));
+    }
+    for (const output of (tx.outputs ?? []) as any[]) {
+      if (output.__typename === 'ContractCreated')
+        this.stmts.contract.run(blob(output.contract), height);
+    }
+    const receipts = ((tx.status as any)?.receipts ?? []) as any[];
+    for (const r of receipts) {
+      if (r.receiptType === 'MINT' && r.id && r.subId) {
+        const assetId = hash(concat([r.id, r.subId]));
+        this.stmts.asset.run(blob(assetId), blob(r.id), blob(r.subId), height);
+      }
+    }
   }
 
   heightForTx(hashHex: string) {

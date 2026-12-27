@@ -314,6 +314,16 @@ describe('FuelCoreClient', () => {
     ).rejects.toThrow(/boom/);
   });
 
+  it('names the HTTP status when a proxy answers with an HTML page', async () => {
+    const f = (async () =>
+      new Response('<!doctype html>', {
+        status: 429,
+      })) as unknown as typeof fetch;
+    await expect(
+      new FuelCoreClient('http://x', f).latestHeight(),
+    ).rejects.toThrow('fuel-core: HTTP 429, body is not JSON');
+  });
+
   it('sends every request with a 15s AbortSignal timeout, so a hung fuel-core cannot deadlock the caller', async () => {
     let seenSignal: AbortSignal | undefined;
     const f = (async (_url: string, init: any) => {
@@ -359,6 +369,21 @@ describe('FuelCoreClient', () => {
   });
 
   describe('blockSignatures', () => {
+    it('stops asking for a while after the node refuses a lookup', async () => {
+      const errors = jest.spyOn(console, 'error').mockImplementation(() => {});
+      try {
+        const f = jest.fn(
+          async () => new Response('<!doctype html>', { status: 429 }),
+        );
+        const c = new FuelCoreClient('http://x', f as unknown as typeof fetch);
+        await c.blockSignatures([1]);
+        await c.blockSignatures([2]);
+        expect(f).toHaveBeenCalledTimes(1);
+      } finally {
+        errors.mockRestore();
+      }
+    });
+
     it('builds one aliased query per height with id, mapping signature to null when consensus is non-PoA, and dropping heights fuel-core has no block for', async () => {
       let seenQuery = '';
       const c = new FuelCoreClient(
