@@ -53,7 +53,7 @@ export function BridgeStatusPill({ compact = false }: { compact?: boolean }) {
             color={color}
             size="2"
             radius="full"
-            className="whitespace-nowrap"
+            className="h-[28px] !px-[10px] !text-[13px] whitespace-nowrap"
           >
             <Box className={`h-2 w-2 rounded-full ${dot}`} />
             Bridge
