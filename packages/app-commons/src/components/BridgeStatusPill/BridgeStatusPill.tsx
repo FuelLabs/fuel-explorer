@@ -1,6 +1,5 @@
 import { Badge, Box, Flex, Link, Popover, Text } from '@fuels/ui';
 import { type FlowStatus, useBridgeStatus } from '../../hooks/useBridgeStatus';
-
 import { BRIDGE_PAUSE_NOTICE } from '../../utils/bridgePauseNotice';
 
 const PILL: Record<
@@ -20,16 +19,20 @@ const PILL: Record<
 const FLOW_LABEL: Record<FlowStatus, string> = {
   open: 'Open',
   paused: 'Paused',
-  partial: 'Tokens paused',
+  partial: 'Partly paused',
   unknown: 'Unknown',
 };
 
-function StatusRow({ label, status }: { label: string; status: FlowStatus }) {
+function StatusRow({
+  label,
+  status,
+  partialLabel = FLOW_LABEL.partial,
+}: { label: string; status: FlowStatus; partialLabel?: string }) {
   return (
     <Flex justify="between" align="center" gap="4">
       <Text size="2">{label}</Text>
       <Badge color={PILL[status].color} size="1" radius="full">
-        {FLOW_LABEL[status]}
+        {status === 'partial' ? partialLabel : FLOW_LABEL[status]}
       </Badge>
     </Flex>
   );
@@ -74,8 +77,16 @@ export function BridgeStatusPill({ compact = false }: { compact?: boolean }) {
           <Text size="2" weight="bold">
             Fuel bridge
           </Text>
-          <StatusRow label="Deposits" status={status.fuelDeposits} />
-          <StatusRow label="Withdrawals" status={status.fuelWithdrawals} />
+          <StatusRow
+            label="Deposits"
+            status={status.fuelDeposits}
+            partialLabel="Tokens paused"
+          />
+          <StatusRow
+            label="Withdrawals"
+            status={status.fuelWithdrawals}
+            partialLabel="Tokens paused"
+          />
           <Text size="2" weight="bold" className="mt-2">
             Sequencer bridge (FUEL staking)
           </Text>
@@ -87,6 +98,15 @@ export function BridgeStatusPill({ compact = false }: { compact?: boolean }) {
             label="Finalizing withdrawals"
             status={status.sequencerWithdrawals}
           />
+          {status.o2Deposits && status.o2Withdrawals && (
+            <>
+              <Text size="2" weight="bold" className="mt-2">
+                o2 bridge
+              </Text>
+              <StatusRow label="Deposits" status={status.o2Deposits} />
+              <StatusRow label="Withdrawals" status={status.o2Withdrawals} />
+            </>
+          )}
           {notice && (
             <Box className="mt-2 pt-3 border-t border-border">
               <Text size="2" as="p">

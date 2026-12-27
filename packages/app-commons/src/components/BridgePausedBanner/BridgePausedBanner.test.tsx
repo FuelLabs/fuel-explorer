@@ -38,7 +38,7 @@ const OPEN: PauseFlags = {
 };
 
 const render = (bridge: 'fuel' | 'sequencer', flags: PauseFlags) => {
-  mockState.status = getBridgeStatus(flags);
+  mockState.status = getBridgeStatus(flags, null);
   const container = document.createElement('div');
   act(() =>
     createRoot(container).render(<BridgePausedBanner bridge={bridge} />),

@@ -2,14 +2,28 @@ import { createRoot } from 'react-dom/client';
 import { act } from 'react-dom/test-utils';
 import { useReadContracts } from 'wagmi';
 import { BridgeStatusPill } from '../../components/BridgeStatusPill/BridgeStatusPill';
-import { type PauseFlags, getBridgeStatus } from './bridgeStatus';
+import {
+  type O2PauseFlags,
+  type PauseFlags,
+  getBridgeStatus,
+} from './bridgeStatus';
+
+let mockO2: { data?: O2PauseFlags; isError?: boolean } = {};
 
 jest.mock('wagmi', () => ({ useReadContracts: jest.fn() }));
 jest.mock('@tanstack/react-query', () => ({
-  useQuery: () => ({
-    data: { FuelMessagePortal: '0xportal', FuelERC20GatewayV4: '0xgateway' },
-  }),
+  useQuery: ({ queryKey }: { queryKey: string[] }) =>
+    queryKey[0] === 'o2-bridge-pause-flags'
+      ? mockO2
+      : {
+          data: {
+            FuelMessagePortal: '0xportal',
+            FuelERC20GatewayV4: '0xgateway',
+          },
+        },
 }));
+jest.mock('./fetchO2PauseFlags', () => ({ fetchO2PauseFlags: jest.fn() }));
+jest.mock('../../utils/o2BridgeContracts', () => ({ O2_BRIDGE_CONTRACTS: {} }));
 jest.mock('../../utils/bridgePauseNotice', () => ({
   BRIDGE_PAUSE_NOTICE: { reason: 'for a test.', url: 'https://example.com' },
 }));
@@ -44,6 +58,13 @@ const NONE_PAUSED: Required<PauseFlags> = {
   streamX: false,
 };
 
+const o2Flags = (paused: boolean): O2PauseFlags => ({
+  fastBridge: paused,
+  assetRegistry: paused,
+  messengers: [paused, paused],
+  outposts: [paused, paused],
+});
+
 const ok = (result: boolean) => ({ status: 'success', result });
 const failed = { status: 'failure', error: new Error('rpc down') };
 
@@ -58,33 +79,39 @@ const pillLabel = () =>
 
 describe('getBridgeStatus', () => {
   it('is open only when every contract reads as not paused', () => {
-    expect(getBridgeStatus(NONE_PAUSED).overall).toBe('open');
+    expect(getBridgeStatus(NONE_PAUSED, null).overall).toBe('open');
     for (const key of Object.keys(NONE_PAUSED)) {
-      const status = getBridgeStatus({ ...NONE_PAUSED, [key]: undefined });
+      const status = getBridgeStatus(
+        { ...NONE_PAUSED, [key]: undefined },
+        null,
+      );
       expect(status.overall).toBe('unknown');
     }
   });
 
   it('is never open when any contract is paused', () => {
     for (const key of Object.keys(NONE_PAUSED)) {
-      const status = getBridgeStatus({ ...NONE_PAUSED, [key]: true });
+      const status = getBridgeStatus({ ...NONE_PAUSED, [key]: true }, null);
       expect(status.overall).toBe('partial');
     }
   });
 
   it('is paused when all four flows are paused, even with the gateway open', () => {
-    const status = getBridgeStatus({
-      ...NONE_PAUSED,
-      portal: true,
-      sequencerInterface: true,
-      streamX: true,
-    });
+    const status = getBridgeStatus(
+      {
+        ...NONE_PAUSED,
+        portal: true,
+        sequencerInterface: true,
+        streamX: true,
+      },
+      null,
+    );
     expect(status.overall).toBe('paused');
   });
 
   it('is partly paused when sequencer deposits stay open', () => {
     expect(
-      getBridgeStatus({ ...NONE_PAUSED, portal: true, streamX: true }),
+      getBridgeStatus({ ...NONE_PAUSED, portal: true, streamX: true }, null),
     ).toEqual({
       overall: 'partial',
       fuelDeposits: 'paused',
@@ -95,19 +122,75 @@ describe('getBridgeStatus', () => {
   });
 
   it('keeps deposits open when only portal withdrawals are paused', () => {
-    const status = getBridgeStatus({ ...NONE_PAUSED, portalWithdrawals: true });
+    const status = getBridgeStatus(
+      { ...NONE_PAUSED, portalWithdrawals: true },
+      null,
+    );
     expect(status.fuelDeposits).toBe('open');
     expect(status.fuelWithdrawals).toBe('paused');
   });
 
   it('marks the Fuel bridge partial when only the token gateway is paused', () => {
-    const status = getBridgeStatus({ ...NONE_PAUSED, gateway: true });
+    const status = getBridgeStatus({ ...NONE_PAUSED, gateway: true }, null);
     expect(status.fuelDeposits).toBe('partial');
     expect(status.fuelWithdrawals).toBe('partial');
   });
 });
 
+describe('o2 bridge status', () => {
+  const status = (flags: Partial<O2PauseFlags>) =>
+    getBridgeStatus(NONE_PAUSED, { ...o2Flags(false), ...flags });
+
+  it.each([
+    ['all open', {}, 'open', 'open', 'open'],
+    ['fast bridge paused', { fastBridge: true }, 'paused', 'open', 'partial'],
+    ['registry paused', { assetRegistry: true }, 'open', 'paused', 'partial'],
+    [
+      'every outpost paused',
+      { outposts: [true, true] },
+      'open',
+      'paused',
+      'partial',
+    ],
+    [
+      'one messenger paused, one unread',
+      { messengers: [true, undefined] },
+      'partial',
+      'open',
+      'partial',
+    ],
+    [
+      'one outpost unread',
+      { outposts: [false, undefined] },
+      'open',
+      'unknown',
+      'unknown',
+    ],
+    [
+      'registry unread',
+      { assetRegistry: undefined },
+      'open',
+      'unknown',
+      'unknown',
+    ],
+  ] as const)('%s', (_name, flags, deposits, withdrawals, overall) => {
+    const result = status(flags as Partial<O2PauseFlags>);
+    expect(result.o2Deposits).toBe(deposits);
+    expect(result.o2Withdrawals).toBe(withdrawals);
+    expect(result.overall).toBe(overall);
+  });
+
+  it('is left out where o2 has no bridge', () => {
+    const result = getBridgeStatus(NONE_PAUSED, null);
+    expect(result.overall).toBe('open');
+    expect(result).not.toHaveProperty('o2Deposits');
+  });
+});
+
 describe('BridgeStatusPill', () => {
+  beforeEach(() => {
+    mockO2 = { data: o2Flags(false) };
+  });
   afterEach(() => mockedRead.mockReset());
 
   it('reads each contract in the order the hook maps the results', () => {
@@ -134,7 +217,7 @@ describe('BridgeStatusPill', () => {
 
   it.each([
     ['Bridge open', Array(6).fill(ok(false))],
-    ['Bridge paused', Array(6).fill(ok(true))],
+    ['Bridge partly paused', Array(6).fill(ok(true))],
     ['Bridge status unknown', Array(6).fill(failed)],
     ['Bridge status unknown', undefined],
   ])('shows "%s"', (label, data) => {
@@ -161,6 +244,21 @@ describe('BridgeStatusPill', () => {
       data: Array(6).fill(ok(false)),
       isError: true,
     });
+    expect(pillLabel()).toBe('Bridge status unknown');
+  });
+
+  it('is paused only when the o2 bridge is paused too', () => {
+    mockO2 = { data: o2Flags(true) };
+    mockedRead.mockReturnValue({ data: Array(6).fill(ok(true)) });
+    expect(pillLabel()).toBe('Bridge paused');
+  });
+
+  it.each([
+    ['is loading', {}],
+    ['failed to refresh', { data: o2Flags(false), isError: true }],
+  ])('is unknown while the o2 status %s', (_name, o2) => {
+    mockO2 = o2;
+    mockedRead.mockReturnValue({ data: Array(6).fill(ok(false)) });
     expect(pillLabel()).toBe('Bridge status unknown');
   });
 });

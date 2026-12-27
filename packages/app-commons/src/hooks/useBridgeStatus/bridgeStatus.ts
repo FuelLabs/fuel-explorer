@@ -10,12 +10,23 @@ export type PauseFlags = {
   streamX?: boolean;
 };
 
+export type O2PauseFlags = {
+  fastBridge?: boolean;
+  assetRegistry?: boolean;
+  /** One entry per EVM chain. */
+  messengers: (boolean | undefined)[];
+  outposts: (boolean | undefined)[];
+};
+
 export type BridgeStatus = {
   overall: FlowStatus;
   fuelDeposits: FlowStatus;
   fuelWithdrawals: FlowStatus;
   sequencerDeposits: FlowStatus;
   sequencerWithdrawals: FlowStatus;
+  /** Missing on networks where o2 has no bridge. */
+  o2Deposits?: FlowStatus;
+  o2Withdrawals?: FlowStatus;
 };
 
 // One paused contract stops the flow, whatever the others say. "open" needs
@@ -32,7 +43,21 @@ function withGateway(flow: FlowStatus, gateway?: boolean): FlowStatus {
   return gateway ? 'partial' : 'open';
 }
 
-export function getBridgeStatus(flags: PauseFlags): BridgeStatus {
+// Every transfer uses the Fuel contract, but only one of the EVM chains.
+function o2Flow(
+  fuel: boolean | undefined,
+  chains: (boolean | undefined)[],
+): FlowStatus {
+  if (fuel || chains.every((paused) => paused)) return 'paused';
+  if (chains.includes(true)) return 'partial';
+  return flowStatus(fuel, ...chains);
+}
+
+/** Pass `o2` as null on networks where o2 has no bridge. */
+export function getBridgeStatus(
+  flags: PauseFlags,
+  o2: O2PauseFlags | null,
+): BridgeStatus {
   const flows = {
     fuelDeposits: withGateway(flowStatus(flags.portal), flags.gateway),
     fuelWithdrawals: withGateway(
@@ -44,6 +69,10 @@ export function getBridgeStatus(flags: PauseFlags): BridgeStatus {
       flags.sequencerProxy,
     ),
     sequencerWithdrawals: flowStatus(flags.streamX),
+    ...(o2 && {
+      o2Deposits: o2Flow(o2.fastBridge, o2.messengers),
+      o2Withdrawals: o2Flow(o2.assetRegistry, o2.outposts),
+    }),
   };
   const all = Object.values(flows);
 
