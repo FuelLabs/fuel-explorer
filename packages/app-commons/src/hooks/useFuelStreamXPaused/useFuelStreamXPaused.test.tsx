@@ -1,13 +1,18 @@
 import { createRoot } from 'react-dom/client';
 import { act } from 'react-dom/test-utils';
 import { useReadContract } from 'wagmi';
-import {
-  BRIDGE_PAUSED_MESSAGE,
-  BridgePausedBanner,
-} from '../../components/BridgePausedBanner/BridgePausedBanner';
+import { BridgePausedBanner } from '../../components/BridgePausedBanner/BridgePausedBanner';
 import { useFuelStreamXPaused } from './useFuelStreamXPaused';
 
 jest.mock('wagmi', () => ({ useReadContract: jest.fn() }));
+const mockNotice: { current: { reason: string; url: string } | null } = {
+  current: null,
+};
+jest.mock('../../utils/bridgePauseNotice', () => ({
+  get BRIDGE_PAUSE_NOTICE() {
+    return mockNotice.current;
+  },
+}));
 jest.mock('../../chains/eth', () => ({ ETH_CHAIN: { id: 1 } }));
 jest.mock('../../utils/stakingAddresses', () => ({
   CURRENT_NETWORK_CONTRACTS: {
@@ -20,7 +25,8 @@ jest.mock('@fuels/ui', () => {
   );
   Alert.Icon = ({ children }: { children: React.ReactNode }) => children;
   Alert.Text = ({ children }: { children: React.ReactNode }) => children;
-  return { Alert };
+  const Link = ({ href }: { href: string }) => <a href={href}>link</a>;
+  return { Alert, Link };
 });
 
 const mockedUseReadContract = useReadContract as jest.Mock;
@@ -49,12 +55,22 @@ describe('useFuelStreamXPaused', () => {
     );
   });
 
-  it('shows the banner when paused() returns true', () => {
+  it('shows the reason and its link when paused() returns true', () => {
+    mockNotice.current = { reason: 'for a test.', url: 'https://example.com' };
     mockedUseReadContract.mockReturnValue({ data: true });
     const container = render(<BridgePausedBanner />);
-    expect(container.querySelector('[role="alert"]')?.textContent).toBe(
-      BRIDGE_PAUSED_MESSAGE,
+    expect(container.textContent).toContain(
+      'Withdrawals are paused for a test.',
     );
+    expect(container.querySelector('a')?.href).toBe('https://example.com/');
+  });
+
+  it('gives no reason when none is set', () => {
+    mockNotice.current = null;
+    mockedUseReadContract.mockReturnValue({ data: true });
+    const container = render(<BridgePausedBanner />);
+    expect(container.textContent).toContain('temporarily paused');
+    expect(container.querySelector('a')).toBeNull();
   });
 
   it('hides the banner when paused() returns false', () => {

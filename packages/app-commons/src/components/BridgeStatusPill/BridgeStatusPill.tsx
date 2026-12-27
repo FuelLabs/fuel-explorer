@@ -1,8 +1,7 @@
 import { Badge, Box, Flex, Link, Popover, Text } from '@fuels/ui';
-import { IS_FUEL_MAINNET_CHAIN } from '../../config';
 import { type FlowStatus, useBridgeStatus } from '../../hooks/useBridgeStatus';
 
-import { BRIDGE_PAUSE_NOTICE } from './pauseNotice';
+import { BRIDGE_PAUSE_NOTICE } from '../../utils/bridgePauseNotice';
 
 const PILL: Record<
   FlowStatus,
@@ -43,9 +42,10 @@ function StatusRow({ label, status }: { label: string; status: FlowStatus }) {
 export function BridgeStatusPill({ compact = false }: { compact?: boolean }) {
   const status = useBridgeStatus();
   const { state, color, dot } = PILL[status.overall];
-  const showNotice =
-    IS_FUEL_MAINNET_CHAIN &&
-    (status.overall === 'paused' || status.overall === 'partial');
+  const notice =
+    status.overall === 'paused' || status.overall === 'partial'
+      ? BRIDGE_PAUSE_NOTICE
+      : null;
 
   return (
     <Popover>
@@ -87,12 +87,12 @@ export function BridgeStatusPill({ compact = false }: { compact?: boolean }) {
             label="Finalizing withdrawals"
             status={status.sequencerWithdrawals}
           />
-          {showNotice && (
+          {notice && (
             <Box className="mt-2 pt-3 border-t border-border">
               <Text size="2" as="p">
-                {BRIDGE_PAUSE_NOTICE.reason}
+                Paused {notice.reason}
               </Text>
-              <Link href={BRIDGE_PAUSE_NOTICE.url} isExternal size="2">
+              <Link href={notice.url} isExternal size="2">
                 Read the announcement
               </Link>
             </Box>

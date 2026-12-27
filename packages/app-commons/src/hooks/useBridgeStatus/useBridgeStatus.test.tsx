@@ -10,7 +10,9 @@ jest.mock('@tanstack/react-query', () => ({
     data: { FuelMessagePortal: '0xportal', FuelERC20GatewayV4: '0xgateway' },
   }),
 }));
-jest.mock('../../config', () => ({ IS_FUEL_MAINNET_CHAIN: true }));
+jest.mock('../../utils/bridgePauseNotice', () => ({
+  BRIDGE_PAUSE_NOTICE: { reason: 'for a test.', url: 'https://example.com' },
+}));
 jest.mock('../../chains/eth', () => ({ ETH_CHAIN: { id: 1 } }));
 jest.mock('../../utils/contractIds', () => ({
   getBridgeSolidityContracts: jest.fn(),
