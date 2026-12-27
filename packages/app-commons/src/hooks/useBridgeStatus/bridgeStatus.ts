@@ -38,9 +38,10 @@ function flowStatus(...flags: (boolean | undefined)[]): FlowStatus {
 
 // The ERC20 gateway only carries tokens, so ETH still moves while it is paused.
 function withGateway(flow: FlowStatus, gateway?: boolean): FlowStatus {
-  if (flow !== 'open') return flow;
-  if (gateway === undefined) return 'unknown';
-  return gateway ? 'partial' : 'open';
+  if (flow === 'paused') return flow;
+  // Tokens are known to be paused even if the portal could not be read.
+  if (gateway) return 'partial';
+  return gateway === undefined ? 'unknown' : flow;
 }
 
 // Every transfer uses the Fuel contract, but only one of the EVM chains.

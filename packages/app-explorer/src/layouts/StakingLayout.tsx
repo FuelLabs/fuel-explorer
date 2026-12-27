@@ -14,7 +14,7 @@ export default function StakingLayout() {
   return (
     <div>
       <VerifySelectedChainDialog />
-      <BridgePausedBanner bridge="sequencer" />
+      {isEthereumStaking && <BridgePausedBanner bridge="sequencer" />}
       <HStack justify="between">
         <PageTitle
           title={

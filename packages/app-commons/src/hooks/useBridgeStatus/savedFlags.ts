@@ -1,10 +1,7 @@
 import { FUEL_CHAIN_NAME } from '../../constants/chainName';
-import type { O2PauseFlags } from './bridgeStatus';
+import type { O2PauseFlags, PauseFlags } from './bridgeStatus';
 
 const MAX_AGE_MS = 5 * 60_000;
-
-/** The shape wagmi returns, without its errors. */
-export type EthReads = { result: boolean }[];
 
 const isBoolean = (value: unknown) => typeof value === 'boolean';
 const isBooleanList = (value: unknown) =>
@@ -13,10 +10,17 @@ const isBooleanList = (value: unknown) =>
 // Only complete reads are saved. JSON would turn an unread flag into null,
 // which must never pass for "not paused".
 const isComplete = {
-  eth: (data: unknown) =>
-    Array.isArray(data) &&
-    data.length > 0 &&
-    data.every((read) => isBoolean(read?.result)),
+  eth: (data: unknown) => {
+    const flags = data as PauseFlags | null | undefined;
+    return (
+      isBoolean(flags?.portal) &&
+      isBoolean(flags?.portalWithdrawals) &&
+      isBoolean(flags?.gateway) &&
+      isBoolean(flags?.sequencerInterface) &&
+      isBoolean(flags?.sequencerProxy) &&
+      isBoolean(flags?.streamX)
+    );
+  },
   o2: (data: unknown) => {
     const flags = data as O2PauseFlags | null | undefined;
     return (
@@ -28,17 +32,17 @@ const isComplete = {
   },
 };
 
-type Saved = { eth: EthReads; o2: O2PauseFlags };
+type Saved = { eth: PauseFlags; o2: O2PauseFlags };
 
 const storageKey = (source: keyof Saved) =>
   `bridge-pause-flags:${FUEL_CHAIN_NAME}:${source}`;
 
-export function saveFlags(source: keyof Saved, data: unknown, readAt: number) {
-  if (!isComplete[source](data)) return;
-  const flags =
-    source === 'eth'
-      ? (data as EthReads).map(({ result }) => ({ result }))
-      : data;
+export function saveFlags<S extends keyof Saved>(
+  source: S,
+  flags: Saved[S] | null | undefined,
+  readAt: number,
+) {
+  if (!isComplete[source](flags)) return;
   try {
     localStorage.setItem(storageKey(source), JSON.stringify({ readAt, flags }));
   } catch {

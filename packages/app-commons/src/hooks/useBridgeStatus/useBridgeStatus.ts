@@ -9,6 +9,7 @@ import { CURRENT_NETWORK_CONTRACTS } from '../../utils/stakingAddresses';
 import {
   type BridgeStatus,
   type O2PauseFlags,
+  type PauseFlags,
   getBridgeStatus,
 } from './bridgeStatus';
 import { fetchO2PauseFlags } from './fetchO2PauseFlags';
@@ -25,7 +26,6 @@ const abi = parseAbi([
 const useReads = useReadContracts as (options: object) => {
   data?: { result?: unknown }[];
   isError: boolean;
-  isPlaceholderData: boolean;
   dataUpdatedAt: number;
 };
 
@@ -33,6 +33,8 @@ const O2_UNREAD: O2PauseFlags = {
   messengers: [undefined],
   outposts: [undefined],
 };
+
+const isDeployed = (address?: Address) => !!address && address !== '0x';
 
 type LiveBridgeStatus = BridgeStatus & {
   /** Something has neither been read yet nor failed. */
@@ -69,78 +71,71 @@ export function useBridgeStatus(): LiveBridgeStatus {
     meta: { persist: false },
   });
 
-  const portal = bridge?.FuelMessagePortal ?? '0x';
-  const gateway = bridge?.FuelERC20GatewayV4 ?? '0x';
-  const reads: { address: Address; functionName: string }[] = [
-    { address: portal, functionName: 'paused' },
-    { address: portal, functionName: 'withdrawalsPaused' },
-    { address: gateway, functionName: 'paused' },
-    {
-      address: CURRENT_NETWORK_CONTRACTS.SEQUENCER_INTERFACE,
-      functionName: 'paused',
-    },
-    {
-      address: CURRENT_NETWORK_CONTRACTS.SEQUENCER_PROXY,
-      functionName: 'paused',
-    },
-    {
-      address: CURRENT_NETWORK_CONTRACTS.FUEL_STREAM_X,
-      functionName: 'paused',
-    },
-  ];
+  const contracts: Record<keyof PauseFlags, Address | undefined> = {
+    portal: bridge?.FuelMessagePortal,
+    portalWithdrawals: bridge?.FuelMessagePortal,
+    gateway: bridge?.FuelERC20GatewayV4,
+    sequencerInterface: CURRENT_NETWORK_CONTRACTS.SEQUENCER_INTERFACE,
+    sequencerProxy: CURRENT_NETWORK_CONTRACTS.SEQUENCER_PROXY,
+    streamX: CURRENT_NETWORK_CONTRACTS.FUEL_STREAM_X,
+  };
+  const keys = Object.keys(contracts) as (keyof PauseFlags)[];
+  const readable = keys.filter((key) => isDeployed(contracts[key]));
 
   const {
     data,
-    isError: isReadError,
-    isPlaceholderData: isSaved,
+    isError,
     dataUpdatedAt: readAt,
   } = useReads({
-    contracts: reads.map((read) => ({
-      ...read,
+    contracts: readable.map((key) => ({
+      address: contracts[key],
+      functionName:
+        key === 'portalWithdrawals' ? 'withdrawalsPaused' : 'paused',
       abi,
       chainId: ETH_CHAIN.id,
     })),
     query: {
-      enabled: !!bridge,
-      placeholderData: saved.eth,
+      // The sequencer contracts can be read even if the bridge lookup failed.
+      enabled: !!bridge || isBridgeError,
       refetchInterval: POLL_INTERVAL_MS,
       staleTime: POLL_INTERVAL_MS / 2,
       meta: { persist: false },
     },
   });
 
-  const isError = isBridgeError || isReadError;
+  const readFlag = (key: keyof PauseFlags) => {
+    // "0x" marks a contract this network does not have, so it blocks nothing.
+    if (contracts[key] === '0x') return false;
+    // A failed refresh keeps the previous data, which may no longer be true.
+    const result = isError ? undefined : data?.[readable.indexOf(key)]?.result;
+    return typeof result === 'boolean' ? result : undefined;
+  };
+  const live: PauseFlags = Object.fromEntries(
+    keys.map((key) => [key, readFlag(key)]),
+  );
 
+  const isPending = !data && !isError;
+  const isSaved = isPending && !!saved.eth;
+
+  // Every render builds a new `live`, but it only changes with these.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: see above
   useEffect(() => {
-    if (!isError && !isSaved) saveFlags('eth', data, readAt);
-  }, [data, isError, isSaved, readAt]);
+    if (data && !isError) saveFlags('eth', live, readAt);
+  }, [data, isError, readAt]);
 
   useEffect(() => {
     if (!isO2Error && !isO2Saved) saveFlags('o2', o2, o2ReadAt);
   }, [o2, isO2Error, isO2Saved, o2ReadAt]);
 
-  // A failed refresh keeps the previous data, which may no longer be true.
-  const read = (index: number) => {
-    const result = isError ? undefined : data?.[index]?.result;
-    return typeof result === 'boolean' ? result : undefined;
-  };
-
   const o2Flags = isO2Error || !o2 ? O2_UNREAD : o2;
 
   const status = getBridgeStatus(
-    {
-      portal: read(0),
-      portalWithdrawals: read(1),
-      gateway: read(2),
-      sequencerInterface: read(3),
-      sequencerProxy: read(4),
-      streamX: read(5),
-    },
+    isSaved && saved.eth ? saved.eth : live,
     O2_BRIDGE_CONTRACTS ? o2Flags : null,
   );
 
   const isChecking =
-    (!data && !isError) || (!!O2_BRIDGE_CONTRACTS && !o2 && !isO2Error);
+    (isPending && !isSaved) || (!!O2_BRIDGE_CONTRACTS && !o2 && !isO2Error);
 
   return { ...status, isChecking, isSaved };
 }

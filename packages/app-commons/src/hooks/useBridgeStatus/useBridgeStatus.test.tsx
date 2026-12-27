@@ -11,17 +11,20 @@ import { loadFlags, saveFlags } from './savedFlags';
 
 let mockO2: { data?: O2PauseFlags; isError?: boolean } = {};
 
+const BRIDGE_LOOKUP = {
+  data: { FuelMessagePortal: '0xportal', FuelERC20GatewayV4: '0xgateway' },
+};
+let mockBridge: { data?: object; isError?: boolean } = BRIDGE_LOOKUP;
+const mockSequencer = {
+  SEQUENCER_INTERFACE: '0xinterface',
+  SEQUENCER_PROXY: '0xproxy',
+  FUEL_STREAM_X: '0xstreamx',
+};
+
 jest.mock('wagmi', () => ({ useReadContracts: jest.fn() }));
 jest.mock('@tanstack/react-query', () => ({
   useQuery: ({ queryKey }: { queryKey: string[] }) =>
-    queryKey[0] === 'o2-bridge-pause-flags'
-      ? mockO2
-      : {
-          data: {
-            FuelMessagePortal: '0xportal',
-            FuelERC20GatewayV4: '0xgateway',
-          },
-        },
+    queryKey[0] === 'o2-bridge-pause-flags' ? mockO2 : mockBridge,
 }));
 jest.mock('./fetchO2PauseFlags', () => ({ fetchO2PauseFlags: jest.fn() }));
 jest.mock('../../utils/o2BridgeContracts', () => ({ O2_BRIDGE_CONTRACTS: {} }));
@@ -36,10 +39,8 @@ jest.mock('../../utils/contractIds', () => ({
   getBridgeSolidityContracts: jest.fn(),
 }));
 jest.mock('../../utils/stakingAddresses', () => ({
-  CURRENT_NETWORK_CONTRACTS: {
-    SEQUENCER_INTERFACE: '0xinterface',
-    SEQUENCER_PROXY: '0xproxy',
-    FUEL_STREAM_X: '0xstreamx',
+  get CURRENT_NETWORK_CONTRACTS() {
+    return mockSequencer;
   },
 }));
 jest.mock('@fuels/ui', () => {
@@ -141,6 +142,26 @@ describe('getBridgeStatus', () => {
   });
 });
 
+describe('token pause with an unread portal', () => {
+  it('is still reported', () => {
+    const status = getBridgeStatus(
+      { ...NONE_PAUSED, portal: undefined, gateway: true },
+      null,
+    );
+    expect(status.fuelDeposits).toBe('partial');
+    expect(status.fuelWithdrawals).toBe('partial');
+    expect(status.overall).toBe('partial');
+  });
+
+  it('does not hide a full pause', () => {
+    const status = getBridgeStatus(
+      { ...NONE_PAUSED, portal: true, gateway: true },
+      null,
+    );
+    expect(status.fuelDeposits).toBe('paused');
+  });
+});
+
 describe('o2 bridge status', () => {
   const status = (flags: Partial<O2PauseFlags>) =>
     getBridgeStatus(NONE_PAUSED, { ...o2Flags(false), ...flags });
@@ -195,6 +216,8 @@ describe('BridgeStatusPill', () => {
   beforeEach(() => {
     localStorage.clear();
     mockO2 = { data: o2Flags(false) };
+    mockBridge = BRIDGE_LOOKUP;
+    mockSequencer.SEQUENCER_PROXY = '0xproxy';
   });
   afterEach(() => mockedRead.mockReset());
 
@@ -231,7 +254,6 @@ describe('BridgeStatusPill', () => {
   });
 
   it.each([
-    ['links the reason when all is paused', Array(6).fill(ok(true)), 1],
     [
       'links the reason when partly paused',
       [ok(true), ...Array(5).fill(ok(false))],
@@ -252,10 +274,34 @@ describe('BridgeStatusPill', () => {
     expect(pillLabel()).toBe('Bridge status unknown');
   });
 
-  it('is paused only when the o2 bridge is paused too', () => {
+  it('is paused and links the reason when the o2 bridge is paused too', () => {
     mockO2 = { data: o2Flags(true) };
     mockedRead.mockReturnValue({ data: Array(6).fill(ok(true)) });
-    expect(pillLabel()).toBe('Bridge paused');
+    const pill = renderPill();
+    expect(pill.querySelector('button')?.getAttribute('aria-label')).toBe(
+      'Bridge paused',
+    );
+    expect(pill.querySelectorAll('a')).toHaveLength(1);
+  });
+
+  it('still reads the sequencer when the Fuel bridge lookup fails', () => {
+    mockBridge = { isError: true };
+    mockedRead.mockReturnValue({ data: [ok(false), ok(false), ok(true)] });
+    expect(pillLabel()).toBe('Bridge partly paused');
+    const { contracts, query } = mockedRead.mock.calls[0][0];
+    expect(query.enabled).toBe(true);
+    expect(contracts.map((c: { address: string }) => c.address)).toEqual([
+      '0xinterface',
+      '0xproxy',
+      '0xstreamx',
+    ]);
+  });
+
+  it('skips a sequencer contract the network does not have', () => {
+    mockSequencer.SEQUENCER_PROXY = '0x';
+    mockedRead.mockReturnValue({ data: Array(5).fill(ok(false)) });
+    expect(pillLabel()).toBe('Bridge open');
+    expect(mockedRead.mock.calls[0][0].contracts).toHaveLength(5);
   });
 
   it('says it is checking while the o2 status loads', () => {
@@ -270,26 +316,31 @@ describe('BridgeStatusPill', () => {
     expect(pillLabel()).toBe('Bridge status unknown');
   });
 
-  it('starts from the saved reads and does not save them again', () => {
-    saveFlags('eth', Array(6).fill(ok(true)), Date.now() - 1000);
-    const key = localStorage.key(0) as string;
-    const before = localStorage.getItem(key);
-    mockedRead.mockImplementation(({ query }) => ({
-      data: query.placeholderData,
-      isPlaceholderData: true,
-    }));
+  it('shows the saved status until the first read finishes', () => {
+    saveFlags('eth', { ...NONE_PAUSED, portal: true }, Date.now());
+    mockedRead.mockReturnValue({});
     expect(pillLabel()).toBe('Bridge partly paused');
-    expect(localStorage.getItem(key)).toBe(before);
+    mockedRead.mockReturnValue({ isError: true });
+    expect(pillLabel()).toBe('Bridge status unknown');
+  });
+
+  it('saves a finished read by contract', () => {
+    mockedRead.mockReturnValue({
+      data: [...Array(5).fill(ok(false)), ok(true)],
+      dataUpdatedAt: Date.now(),
+    });
+    renderPill();
+    expect(loadFlags('eth')).toEqual({ ...NONE_PAUSED, streamX: true });
   });
 });
 
 describe('saved flags', () => {
   beforeEach(() => localStorage.clear());
 
-  it('returns what was read, without the rest of the result', () => {
-    saveFlags('eth', [ok(true), ok(false)], Date.now());
+  it('returns what was saved', () => {
+    saveFlags('eth', NONE_PAUSED, Date.now());
     saveFlags('o2', o2Flags(true), Date.now());
-    expect(loadFlags('eth')).toEqual([{ result: true }, { result: false }]);
+    expect(loadFlags('eth')).toEqual(NONE_PAUSED);
     expect(loadFlags('o2')).toEqual(o2Flags(true));
   });
 
@@ -297,12 +348,12 @@ describe('saved flags', () => {
     ['older than 5 minutes', -5 * 60_000],
     ['dated in the future', 60_000],
   ])('ignores flags %s', (_name, offset) => {
-    saveFlags('eth', [ok(false)], Date.now() + offset);
+    saveFlags('eth', NONE_PAUSED, Date.now() + offset);
     expect(loadFlags('eth')).toBeUndefined();
   });
 
   it('never saves an incomplete read', () => {
-    saveFlags('eth', [ok(false), failed], Date.now());
+    saveFlags('eth', { ...NONE_PAUSED, gateway: undefined }, Date.now());
     saveFlags(
       'o2',
       { ...o2Flags(false), messengers: [false, undefined] },
@@ -312,7 +363,7 @@ describe('saved flags', () => {
   });
 
   it('ignores a corrupted entry', () => {
-    saveFlags('eth', [ok(false)], Date.now());
+    saveFlags('eth', NONE_PAUSED, Date.now());
     localStorage.setItem(localStorage.key(0) as string, '{"readAt":');
     expect(loadFlags('eth')).toBeUndefined();
   });
