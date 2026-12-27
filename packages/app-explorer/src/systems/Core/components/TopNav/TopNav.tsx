@@ -1,5 +1,5 @@
 import { Box, Flex, Nav, useBreakpoints } from '@fuels/ui';
-import { IS_EXPLORER_ONLY, isRoute } from 'app-commons';
+import { BridgeStatusPill, IS_EXPLORER_ONLY, isRoute } from 'app-commons';
 import { useEffect, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 
@@ -91,6 +91,7 @@ export function TopNav() {
         <Nav.Menu className={'items-center laptop:gap-2'}>
           {!IS_EXPLORER_ONLY && (
             <>
+              <BridgeStatusPill />
               <NetworkSelector />
               <Box className="border-r mr-[-12px] h-[40px] border-gray-3" />
             </>
@@ -102,6 +103,7 @@ export function TopNav() {
         <Nav.MobileContent>
           {logo}
           {!isEcosystemBridge && <SearchWidget />}
+          {!IS_EXPLORER_ONLY && <BridgeStatusPill compact />}
           {!IS_EXPLORER_ONLY && <NetworkSelector />}
         </Nav.MobileContent>
         <Nav.Menu>
