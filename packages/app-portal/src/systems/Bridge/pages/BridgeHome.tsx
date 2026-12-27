@@ -1,6 +1,6 @@
 import { Box, Button } from '@fuels/ui';
 import { IconArrowBack, IconHistory } from '@tabler/icons-react';
-import { BridgePausedBanner, PageTitle } from 'app-commons';
+import { BridgePausedBanner, PageTitle, useBridgeStatus } from 'app-commons';
 import { Routes } from 'app-commons';
 
 import type { ReactNode } from 'react';
@@ -15,14 +15,18 @@ type BridgeHomeProps = {
 export const BridgeHome = ({ children }: BridgeHomeProps) => {
   const classes = styles();
   const location = useLocation();
+  const { fuelDeposits, fuelWithdrawals, isSaved } = useBridgeStatus();
+  // Waits for a live read, so the promo never flashes during a pause.
+  const isBridgeOpen =
+    !isSaved && fuelDeposits === 'open' && fuelWithdrawals === 'open';
 
   // Determine if we're on the bridge history page
   const isBridgeHistory = location.pathname === Routes.bridgeHistory();
 
   return (
     <Box className={classes.content()}>
-      <BridgePausedBanner />
-      <LayerSwapBanner />
+      <BridgePausedBanner bridge="fuel" />
+      {isBridgeOpen && <LayerSwapBanner />}
       <PageTitle title="Fuel Bridge">
         {isBridgeHistory ? (
           <Button
