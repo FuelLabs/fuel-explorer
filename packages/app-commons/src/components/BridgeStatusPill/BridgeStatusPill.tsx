@@ -56,8 +56,10 @@ export function BridgeStatusPill({ compact = false }: { compact?: boolean }) {
             className="h-[28px] !px-[10px] !text-[13px] whitespace-nowrap"
           >
             <Box className={`h-2 w-2 rounded-full ${dot}`} />
-            Bridge
-            {!compact && <span className="md:max-lg:hidden">{state}</span>}
+            <span>
+              Bridge
+              {!compact && <span className="md:max-lg:hidden"> {state}</span>}
+            </span>
           </Badge>
         </button>
       </Popover.Trigger>
