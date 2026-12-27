@@ -15,9 +15,10 @@ type BridgeHomeProps = {
 export const BridgeHome = ({ children }: BridgeHomeProps) => {
   const classes = styles();
   const location = useLocation();
-  const { fuelDeposits, fuelWithdrawals } = useBridgeStatus();
-  // Also hidden while loading, so the promo never flashes during a pause.
-  const isBridgeOpen = fuelDeposits === 'open' && fuelWithdrawals === 'open';
+  const { fuelDeposits, fuelWithdrawals, isSaved } = useBridgeStatus();
+  // Waits for a live read, so the promo never flashes during a pause.
+  const isBridgeOpen =
+    !isSaved && fuelDeposits === 'open' && fuelWithdrawals === 'open';
 
   // Determine if we're on the bridge history page
   const isBridgeHistory = location.pathname === Routes.bridgeHistory();

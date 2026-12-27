@@ -1,4 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
+import { useEffect, useState } from 'react';
 import { type Address, parseAbi } from 'viem';
 import { useReadContracts } from 'wagmi';
 import { ETH_CHAIN } from '../../chains/eth';
@@ -11,6 +12,7 @@ import {
   getBridgeStatus,
 } from './bridgeStatus';
 import { fetchO2PauseFlags } from './fetchO2PauseFlags';
+import { loadFlags, saveFlags } from './savedFlags';
 
 const POLL_INTERVAL_MS = 60_000;
 
@@ -23,6 +25,8 @@ const abi = parseAbi([
 const useReads = useReadContracts as (options: object) => {
   data?: { result?: unknown }[];
   isError: boolean;
+  isPlaceholderData: boolean;
+  dataUpdatedAt: number;
 };
 
 const O2_UNREAD: O2PauseFlags = {
@@ -30,17 +34,36 @@ const O2_UNREAD: O2PauseFlags = {
   outposts: [undefined],
 };
 
-export function useBridgeStatus(): BridgeStatus {
-  const { data: bridge } = useQuery({
+type LiveBridgeStatus = BridgeStatus & {
+  /** Something has neither been read yet nor failed. */
+  isChecking: boolean;
+  /** The Fuel and sequencer statuses come from the last visit, not a read. */
+  isSaved: boolean;
+};
+
+export function useBridgeStatus(): LiveBridgeStatus {
+  // Shown until the first read of this visit finishes or fails.
+  const [saved] = useState(() => ({
+    eth: loadFlags('eth'),
+    o2: loadFlags('o2'),
+  }));
+
+  const { data: bridge, isError: isBridgeError } = useQuery({
     queryKey: ['bridge-status-contracts'],
     queryFn: getBridgeSolidityContracts,
     staleTime: Number.POSITIVE_INFINITY,
   });
 
-  const { data: o2, isError: isO2Error } = useQuery({
+  const {
+    data: o2,
+    isError: isO2Error,
+    isPlaceholderData: isO2Saved,
+    dataUpdatedAt: o2ReadAt,
+  } = useQuery({
     queryKey: ['o2-bridge-pause-flags'],
     queryFn: fetchO2PauseFlags,
     enabled: !!O2_BRIDGE_CONTRACTS,
+    placeholderData: saved.o2,
     refetchInterval: POLL_INTERVAL_MS,
     staleTime: POLL_INTERVAL_MS / 2,
     meta: { persist: false },
@@ -66,7 +89,12 @@ export function useBridgeStatus(): BridgeStatus {
     },
   ];
 
-  const { data, isError } = useReads({
+  const {
+    data,
+    isError: isReadError,
+    isPlaceholderData: isSaved,
+    dataUpdatedAt: readAt,
+  } = useReads({
     contracts: reads.map((read) => ({
       ...read,
       abi,
@@ -74,11 +102,22 @@ export function useBridgeStatus(): BridgeStatus {
     })),
     query: {
       enabled: !!bridge,
+      placeholderData: saved.eth,
       refetchInterval: POLL_INTERVAL_MS,
       staleTime: POLL_INTERVAL_MS / 2,
       meta: { persist: false },
     },
   });
+
+  const isError = isBridgeError || isReadError;
+
+  useEffect(() => {
+    if (!isError && !isSaved) saveFlags('eth', data, readAt);
+  }, [data, isError, isSaved, readAt]);
+
+  useEffect(() => {
+    if (!isO2Error && !isO2Saved) saveFlags('o2', o2, o2ReadAt);
+  }, [o2, isO2Error, isO2Saved, o2ReadAt]);
 
   // A failed refresh keeps the previous data, which may no longer be true.
   const read = (index: number) => {
@@ -88,7 +127,7 @@ export function useBridgeStatus(): BridgeStatus {
 
   const o2Flags = isO2Error || !o2 ? O2_UNREAD : o2;
 
-  return getBridgeStatus(
+  const status = getBridgeStatus(
     {
       portal: read(0),
       portalWithdrawals: read(1),
@@ -99,4 +138,9 @@ export function useBridgeStatus(): BridgeStatus {
     },
     O2_BRIDGE_CONTRACTS ? o2Flags : null,
   );
+
+  const isChecking =
+    (!data && !isError) || (!!O2_BRIDGE_CONTRACTS && !o2 && !isO2Error);
+
+  return { ...status, isChecking, isSaved };
 }
