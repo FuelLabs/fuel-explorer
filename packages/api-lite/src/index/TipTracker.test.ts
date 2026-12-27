@@ -207,6 +207,27 @@ describe('TipTracker', () => {
     }
   });
 
+  it('reports lag when it abandons a tick, so backfill is paused', async () => {
+    const errors = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const lags: number[] = [];
+      const t = new TipTracker({
+        client: { latestHeight: async () => 500 },
+        store: { getRange: () => new Promise(() => {}) } as any,
+        pollMs: 1000,
+        initialServedTip: 100,
+        stallMs: 20,
+        onLag: (lag) => lags.push(lag),
+      });
+      void t.tick();
+      await new Promise((r) => setTimeout(r, 40));
+      void t.tick();
+      expect(lags).toEqual([400]);
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
   // Abandoning a tick stops waiting on it, but the promise underneath can
   // still settle later. When it does, that tick must not write servedTip or
   // re-fire onBlock for heights a newer tick has already served.
