@@ -168,13 +168,33 @@ describe('o2 bridge status', () => {
 
   it.each([
     ['all open', {}, 'open', 'open', 'open'],
-    ['fast bridge paused', { fastBridge: true }, 'paused', 'open', 'partial'],
-    ['registry paused', { assetRegistry: true }, 'open', 'paused', 'partial'],
+    ['fast bridge paused', { fastBridge: true }, 'partial', 'open', 'partial'],
+    [
+      'registry paused',
+      { assetRegistry: true },
+      'partial',
+      'paused',
+      'partial',
+    ],
+    [
+      'fast bridge and registry paused',
+      { fastBridge: true, assetRegistry: true },
+      'paused',
+      'paused',
+      'partial',
+    ],
+    [
+      'every messenger paused',
+      { messengers: [true, true] },
+      'partial',
+      'open',
+      'partial',
+    ],
     [
       'every outpost paused',
       { outposts: [true, true] },
       'open',
-      'paused',
+      'partial',
       'partial',
     ],
     [
@@ -194,7 +214,7 @@ describe('o2 bridge status', () => {
     [
       'registry unread',
       { assetRegistry: undefined },
-      'open',
+      'unknown',
       'unknown',
       'unknown',
     ],

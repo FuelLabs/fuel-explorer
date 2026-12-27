@@ -44,14 +44,21 @@ function withGateway(flow: FlowStatus, gateway?: boolean): FlowStatus {
   return gateway === undefined ? 'unknown' : flow;
 }
 
-// Every transfer uses the Fuel contract, but only one of the EVM chains.
+// A transfer takes one route: straight from or to Fuel, where the asset
+// registry wraps or unwraps the coins, or through one EVM chain, which needs
+// both the Fuel contract and that chain's contract.
 function o2Flow(
-  fuel: boolean | undefined,
+  assetRegistry: boolean | undefined,
+  evmFuelContract: boolean | undefined,
   chains: (boolean | undefined)[],
 ): FlowStatus {
-  if (fuel || chains.every((paused) => paused)) return 'paused';
-  if (chains.includes(true)) return 'partial';
-  return flowStatus(fuel, ...chains);
+  const routes = [
+    flowStatus(assetRegistry),
+    ...chains.map((chain) => flowStatus(evmFuelContract, chain)),
+  ];
+  if (routes.every((route) => route === 'paused')) return 'paused';
+  if (routes.includes('paused')) return 'partial';
+  return routes.includes('unknown') ? 'unknown' : 'open';
 }
 
 /** Pass `o2` as null on networks where o2 has no bridge. */
@@ -71,8 +78,8 @@ export function getBridgeStatus(
     ),
     sequencerWithdrawals: flowStatus(flags.streamX),
     ...(o2 && {
-      o2Deposits: o2Flow(o2.fastBridge, o2.messengers),
-      o2Withdrawals: o2Flow(o2.assetRegistry, o2.outposts),
+      o2Deposits: o2Flow(o2.assetRegistry, o2.fastBridge, o2.messengers),
+      o2Withdrawals: o2Flow(o2.assetRegistry, o2.assetRegistry, o2.outposts),
     }),
   };
   const all = Object.values(flows);
