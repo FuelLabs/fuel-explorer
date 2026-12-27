@@ -3,13 +3,13 @@ import { type FlowStatus, useBridgeStatus } from '../../hooks/useBridgeStatus';
 
 const PILL: Record<
   FlowStatus,
-  { label: string; color: 'green' | 'red' | 'orange' | 'gray'; dot: string }
+  { state: string; color: 'green' | 'red' | 'orange' | 'gray'; dot: string }
 > = {
-  on: { label: 'Bridge on', color: 'green', dot: 'bg-green-9' },
-  paused: { label: 'Bridge off', color: 'red', dot: 'bg-red-9' },
-  partial: { label: 'Bridge partly off', color: 'orange', dot: 'bg-orange-9' },
+  on: { state: 'on', color: 'green', dot: 'bg-green-9' },
+  paused: { state: 'off', color: 'red', dot: 'bg-red-9' },
+  partial: { state: 'partly off', color: 'orange', dot: 'bg-orange-9' },
   unknown: {
-    label: 'Bridge status unknown',
+    state: 'status unknown',
     color: 'gray',
     dot: 'bg-gray-9',
   },
@@ -33,15 +33,22 @@ function StatusRow({ label, status }: { label: string; status: FlowStatus }) {
   );
 }
 
-/** `compact` keeps only the dot and "Bridge", for the mobile header. */
+/**
+ * `compact` keeps only the dot and "Bridge", for the mobile header. The desktop
+ * header does the same between md and lg, where the full label does not fit.
+ */
 export function BridgeStatusPill({ compact = false }: { compact?: boolean }) {
   const status = useBridgeStatus();
-  const { label, color, dot } = PILL[status.overall];
+  const { state, color, dot } = PILL[status.overall];
 
   return (
     <Popover>
       <Popover.Trigger>
-        <button type="button" aria-label={label} className="cursor-pointer">
+        <button
+          type="button"
+          aria-label={`Bridge ${state}`}
+          className="cursor-pointer"
+        >
           <Badge
             color={color}
             size="2"
@@ -49,7 +56,8 @@ export function BridgeStatusPill({ compact = false }: { compact?: boolean }) {
             className="whitespace-nowrap"
           >
             <Box className={`h-2 w-2 rounded-full ${dot}`} />
-            {compact ? 'Bridge' : label}
+            Bridge
+            {!compact && <span className="md:max-lg:hidden">{state}</span>}
           </Badge>
         </button>
       </Popover.Trigger>
