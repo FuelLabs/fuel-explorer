@@ -1,13 +1,16 @@
-import { Badge, Box, Flex, Popover, Text } from '@fuels/ui';
+import { Badge, Box, Flex, Link, Popover, Text } from '@fuels/ui';
+import { IS_FUEL_MAINNET_CHAIN } from '../../config';
 import { type FlowStatus, useBridgeStatus } from '../../hooks/useBridgeStatus';
+
+import { BRIDGE_PAUSE_NOTICE } from './pauseNotice';
 
 const PILL: Record<
   FlowStatus,
   { state: string; color: 'green' | 'red' | 'orange' | 'gray'; dot: string }
 > = {
-  on: { state: 'on', color: 'green', dot: 'bg-green-9' },
-  paused: { state: 'off', color: 'red', dot: 'bg-red-9' },
-  partial: { state: 'partly off', color: 'orange', dot: 'bg-orange-9' },
+  open: { state: 'open', color: 'green', dot: 'bg-green-9' },
+  paused: { state: 'paused', color: 'red', dot: 'bg-red-9' },
+  partial: { state: 'partly paused', color: 'orange', dot: 'bg-orange-9' },
   unknown: {
     state: 'status unknown',
     color: 'gray',
@@ -16,9 +19,9 @@ const PILL: Record<
 };
 
 const FLOW_LABEL: Record<FlowStatus, string> = {
-  on: 'On',
-  paused: 'Off',
-  partial: 'ETH only',
+  open: 'Open',
+  paused: 'Paused',
+  partial: 'Tokens paused',
   unknown: 'Unknown',
 };
 
@@ -40,6 +43,9 @@ function StatusRow({ label, status }: { label: string; status: FlowStatus }) {
 export function BridgeStatusPill({ compact = false }: { compact?: boolean }) {
   const status = useBridgeStatus();
   const { state, color, dot } = PILL[status.overall];
+  const showNotice =
+    IS_FUEL_MAINNET_CHAIN &&
+    (status.overall === 'paused' || status.overall === 'partial');
 
   return (
     <Popover>
@@ -81,6 +87,16 @@ export function BridgeStatusPill({ compact = false }: { compact?: boolean }) {
             label="Finalizing withdrawals"
             status={status.sequencerWithdrawals}
           />
+          {showNotice && (
+            <Box className="mt-2 pt-3 border-t border-border">
+              <Text size="2" as="p">
+                {BRIDGE_PAUSE_NOTICE.reason}
+              </Text>
+              <Link href={BRIDGE_PAUSE_NOTICE.url} isExternal size="2">
+                Read the announcement
+              </Link>
+            </Box>
+          )}
         </Flex>
       </Popover.Content>
     </Popover>

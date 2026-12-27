@@ -1,4 +1,4 @@
-export type FlowStatus = 'on' | 'paused' | 'partial' | 'unknown';
+export type FlowStatus = 'open' | 'paused' | 'partial' | 'unknown';
 
 // `undefined` means the contract could not be read.
 export type PauseFlags = {
@@ -18,18 +18,18 @@ export type BridgeStatus = {
   sequencerWithdrawals: FlowStatus;
 };
 
-// One paused contract stops the flow, whatever the others say. "on" needs
+// One paused contract stops the flow, whatever the others say. "open" needs
 // every read to have succeeded.
 function flowStatus(...flags: (boolean | undefined)[]): FlowStatus {
   if (flags.includes(true)) return 'paused';
-  return flags.includes(undefined) ? 'unknown' : 'on';
+  return flags.includes(undefined) ? 'unknown' : 'open';
 }
 
 // The ERC20 gateway only carries tokens, so ETH still moves while it is paused.
 function withGateway(flow: FlowStatus, gateway?: boolean): FlowStatus {
-  if (flow !== 'on') return flow;
+  if (flow !== 'open') return flow;
   if (gateway === undefined) return 'unknown';
-  return gateway ? 'partial' : 'on';
+  return gateway ? 'partial' : 'open';
 }
 
 export function getBridgeStatus(flags: PauseFlags): BridgeStatus {
@@ -48,7 +48,7 @@ export function getBridgeStatus(flags: PauseFlags): BridgeStatus {
   const all = Object.values(flows);
 
   let overall: FlowStatus = 'unknown';
-  if (all.every((flow) => flow === 'on')) overall = 'on';
+  if (all.every((flow) => flow === 'open')) overall = 'open';
   else if (all.every((flow) => flow === 'paused')) overall = 'paused';
   else if (all.some((flow) => flow === 'paused' || flow === 'partial'))
     overall = 'partial';

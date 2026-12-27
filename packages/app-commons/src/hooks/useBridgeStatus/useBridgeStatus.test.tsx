@@ -10,6 +10,7 @@ jest.mock('@tanstack/react-query', () => ({
     data: { FuelMessagePortal: '0xportal', FuelERC20GatewayV4: '0xgateway' },
   }),
 }));
+jest.mock('../../config', () => ({ IS_FUEL_MAINNET_CHAIN: true }));
 jest.mock('../../chains/eth', () => ({ ETH_CHAIN: { id: 1 } }));
 jest.mock('../../utils/contractIds', () => ({
   getBridgeSolidityContracts: jest.fn(),
@@ -26,7 +27,8 @@ jest.mock('@fuels/ui', () => {
     <div>{children}</div>
   );
   const Popover = Object.assign(Pass, { Trigger: Pass, Content: Pass });
-  return { Badge: Pass, Box: Pass, Flex: Pass, Text: Pass, Popover };
+  const Link = ({ href }: { href: string }) => <a href={href}>link</a>;
+  return { Badge: Pass, Box: Pass, Flex: Pass, Link, Text: Pass, Popover };
 });
 
 const mockedRead = useReadContracts as jest.Mock;
@@ -43,29 +45,32 @@ const NONE_PAUSED: Required<PauseFlags> = {
 const ok = (result: boolean) => ({ status: 'success', result });
 const failed = { status: 'failure', error: new Error('rpc down') };
 
-const pillLabel = () => {
+const renderPill = () => {
   const container = document.createElement('div');
   act(() => createRoot(container).render(<BridgeStatusPill />));
-  return container.querySelector('button')?.getAttribute('aria-label');
+  return container;
 };
 
+const pillLabel = () =>
+  renderPill().querySelector('button')?.getAttribute('aria-label');
+
 describe('getBridgeStatus', () => {
-  it('is on only when every contract reads as not paused', () => {
-    expect(getBridgeStatus(NONE_PAUSED).overall).toBe('on');
+  it('is open only when every contract reads as not paused', () => {
+    expect(getBridgeStatus(NONE_PAUSED).overall).toBe('open');
     for (const key of Object.keys(NONE_PAUSED)) {
       const status = getBridgeStatus({ ...NONE_PAUSED, [key]: undefined });
       expect(status.overall).toBe('unknown');
     }
   });
 
-  it('is never on when any contract is paused', () => {
+  it('is never open when any contract is paused', () => {
     for (const key of Object.keys(NONE_PAUSED)) {
       const status = getBridgeStatus({ ...NONE_PAUSED, [key]: true });
       expect(status.overall).toBe('partial');
     }
   });
 
-  it('is off when all four flows are paused, even with the gateway open', () => {
+  it('is paused when all four flows are paused, even with the gateway open', () => {
     const status = getBridgeStatus({
       ...NONE_PAUSED,
       portal: true,
@@ -75,21 +80,21 @@ describe('getBridgeStatus', () => {
     expect(status.overall).toBe('paused');
   });
 
-  it('is partly off when sequencer deposits stay open', () => {
+  it('is partly paused when sequencer deposits stay open', () => {
     expect(
       getBridgeStatus({ ...NONE_PAUSED, portal: true, streamX: true }),
     ).toEqual({
       overall: 'partial',
       fuelDeposits: 'paused',
       fuelWithdrawals: 'paused',
-      sequencerDeposits: 'on',
+      sequencerDeposits: 'open',
       sequencerWithdrawals: 'paused',
     });
   });
 
-  it('keeps deposits on when only portal withdrawals are paused', () => {
+  it('keeps deposits open when only portal withdrawals are paused', () => {
     const status = getBridgeStatus({ ...NONE_PAUSED, portalWithdrawals: true });
-    expect(status.fuelDeposits).toBe('on');
+    expect(status.fuelDeposits).toBe('open');
     expect(status.fuelWithdrawals).toBe('paused');
   });
 
@@ -126,13 +131,27 @@ describe('BridgeStatusPill', () => {
   });
 
   it.each([
-    ['Bridge on', Array(6).fill(ok(false))],
-    ['Bridge off', Array(6).fill(ok(true))],
+    ['Bridge open', Array(6).fill(ok(false))],
+    ['Bridge paused', Array(6).fill(ok(true))],
     ['Bridge status unknown', Array(6).fill(failed)],
     ['Bridge status unknown', undefined],
   ])('shows "%s"', (label, data) => {
     mockedRead.mockReturnValue({ data });
     expect(pillLabel()).toBe(label);
+  });
+
+  it.each([
+    ['links the reason when all is paused', Array(6).fill(ok(true)), 1],
+    [
+      'links the reason when partly paused',
+      [ok(true), ...Array(5).fill(ok(false))],
+      1,
+    ],
+    ['shows no reason when open', Array(6).fill(ok(false)), 0],
+    ['shows no reason when unknown', undefined, 0],
+  ])('%s', (_name, data, links) => {
+    mockedRead.mockReturnValue({ data });
+    expect(renderPill().querySelectorAll('a')).toHaveLength(links);
   });
 
   it('stops trusting the last data when a refresh fails', () => {
