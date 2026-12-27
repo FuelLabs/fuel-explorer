@@ -21,7 +21,7 @@ export const BridgeHome = ({ children }: BridgeHomeProps) => {
 
   return (
     <Box className={classes.content()}>
-      <BridgePausedBanner />
+      <BridgePausedBanner bridge="fuel" />
       <LayerSwapBanner />
       <PageTitle title="Fuel Bridge">
         {isBridgeHistory ? (
