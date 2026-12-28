@@ -453,6 +453,24 @@ describe('Index', () => {
     ]);
   });
 
+  it('dropExpiredPartitions retries a partition whose drain failed, without showing it to readers', async () => {
+    idx.close();
+    idx = new Index(':memory:', { bucketBlocks: 100, drainChunkRows: 4 });
+    for (let h = 0; h < 10; h++) idx.writeBlock(block(h, [{ id: hex(h + 1) }]));
+    idx.writeBlock(block(150, [{ id: hex(500) }]));
+    const fail = async () => {
+      throw new Error('disk error');
+    };
+    await expect(idx.dropExpiredPartitions(100, fail)).rejects.toThrow(
+      'disk error',
+    );
+    expect(idx.oldestPartitionEnd()).toBe(199);
+    expect(idx.heightForTx(hex(10))).toBeNull();
+    expect(await idx.dropExpiredPartitions(100)).toBe(1);
+    expect(await idx.dropExpiredPartitions(100)).toBe(0);
+    expect(idx.heightForTx(hex(500))).toEqual({ height: 150, txIndex: 0 });
+  });
+
   it('dropExpiredPartitions forgets a partition re-created by a write during a pause', async () => {
     idx.close();
     idx = new Index(':memory:', { bucketBlocks: 100, drainChunkRows: 4 });

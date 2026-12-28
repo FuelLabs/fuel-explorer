@@ -27,7 +27,10 @@ const BUCKET_BLOCKS_KEY = 'bucket_blocks';
 // Rows per DELETE while emptying an expired partition; small enough that one
 // statement stays well under a second on a slow volume.
 const DEFAULT_DRAIN_CHUNK_ROWS = 200;
-const yieldToEventLoop = () => new Promise<void>((r) => setImmediate(r));
+const SLOW_DRAIN_LOG_MS = 1000;
+// Rests as long as the chunk took, so requests get at least half of the loop.
+const pauseAfterChunk = (chunkMs: number) =>
+  new Promise<void>((r) => setTimeout(r, chunkMs));
 
 type Partition = {
   txs: string;
@@ -105,6 +108,8 @@ export class Index {
   private readonly drainChunkRows: number;
   // Newest first (by `end`), the order account history is read in.
   private partitions: Partition[] = [];
+  // Expired and hidden from readers, but not dropped yet.
+  private draining: Partition[] = [];
   private readonly partitionStmts = new Map<string, PartitionStmts>();
 
   constructor(
@@ -352,38 +357,70 @@ export class Index {
   }
 
   // Drops every partition whose heights all lie below `floor`. A single DROP
-  // TABLE of a full day's partition ran 478-510s on mainnet's volume
-  // (2026-11-04 and 11-05), all of it on the event loop, so each table is
-  // first emptied in small DELETEs with `pause()` between them and the DROP
-  // only frees what is left. Freed pages stay on the freelist for the next
-  // partition's inserts, so the file does not shrink and no vacuum runs.
+  // TABLE of a full day's partition ran 242-793s on Railway's volumes, all of
+  // it on the event loop, so each table is first emptied in small DELETEs with
+  // `pause()` between them and the DROP only frees what is left. Freed pages
+  // stay on the freelist for the next partition's inserts, so the file does
+  // not shrink and no vacuum runs.
   async dropExpiredPartitions(
     floor: number,
-    pause: () => Promise<void> = yieldToEventLoop,
+    pause: (chunkMs: number) => Promise<void> = pauseAfterChunk,
   ): Promise<number> {
-    const expired = this.partitions.filter((p) => p.end < floor);
-    // Readers stop seeing a partition before it is half-emptied.
+    // Readers stop seeing a partition before it is half-emptied. It stays in
+    // `draining` until its tables are gone, so a failed sweep is retried.
+    this.draining.push(...this.partitions.filter((p) => p.end < floor));
     this.partitions = this.partitions.filter((p) => p.end >= floor);
-    for (const p of expired) {
-      for (const [table, key] of [
-        [p.txs, 'height, tx_index'],
-        [p.accounts, 'account, height, tx_index'],
-      ]) {
-        const del = this.db.prepare(
-          `DELETE FROM ${table} WHERE (${key}) IN (SELECT ${key} FROM ${table} LIMIT ?)`,
-        );
-        while (del.run(this.drainChunkRows).changes > 0) await pause();
-      }
+    let dropped = 0;
+    for (;;) {
+      const p = this.draining[0];
+      if (!p) return dropped;
+      await this.emptyPartition(p, pause);
       this.db.transaction(() => {
-        this.db.exec(`DROP TABLE ${p.txs}; DROP TABLE ${p.accounts}`);
+        this.db.exec(
+          `DROP TABLE IF EXISTS ${p.txs}; DROP TABLE IF EXISTS ${p.accounts}`,
+        );
         if (p.legacy) this.stmts.metaDel.run(LEGACY_RANGE_KEY);
       })();
       this.partitionStmts.delete(p.txs);
       // A write below the floor during a pause re-adds the partition through
       // partitionFor; its table is gone now, so it has to go again.
       this.partitions = this.partitions.filter((x) => x.txs !== p.txs);
+      this.draining = this.draining.filter((x) => x.txs !== p.txs);
+      dropped++;
     }
-    return expired.length;
+  }
+
+  private async emptyPartition(
+    p: Partition,
+    pause: (chunkMs: number) => Promise<void>,
+  ): Promise<void> {
+    const started = performance.now();
+    let rows = 0;
+    let chunks = 0;
+    let maxMs = 0;
+    for (const [table, key] of [
+      [p.txs, 'height, tx_index'],
+      [p.accounts, 'account, height, tx_index'],
+    ]) {
+      const del = this.db.prepare(
+        `DELETE FROM ${table} WHERE (${key}) IN (SELECT ${key} FROM ${table} LIMIT ?)`,
+      );
+      for (;;) {
+        const t = performance.now();
+        const { changes } = del.run(this.drainChunkRows);
+        const ms = performance.now() - t;
+        maxMs = Math.max(maxMs, ms);
+        if (changes === 0) break;
+        rows += changes;
+        chunks++;
+        await pause(ms);
+      }
+    }
+    const totalMs = performance.now() - started;
+    if (totalMs >= SLOW_DRAIN_LOG_MS)
+      console.log(
+        `index: emptied ${p.txs} (${rows} rows, ${chunks} chunks) in ${Math.round(totalMs)}ms, slowest chunk ${Math.round(maxMs)}ms`,
+      );
   }
 
   writeBlock(block: GQLBlock): void {
