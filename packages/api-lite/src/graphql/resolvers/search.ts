@@ -1,4 +1,5 @@
 import { Hash256 } from '~/application/vo';
+import { OverloadedError } from '../../util/Gate';
 import type { AppContext } from '../context';
 import { toBlockNode } from './blocks';
 import { toTxNode } from './transactions';
@@ -44,6 +45,7 @@ export const searchResolvers = {
           }
         }
       } catch (err) {
+        if (err instanceof OverloadedError) throw err;
         console.error('search block failed', err);
       }
       try {
@@ -69,6 +71,7 @@ export const searchResolvers = {
           }
         }
       } catch (err) {
+        if (err instanceof OverloadedError) throw err;
         console.error('search transaction failed', err);
       }
       // Contracts created before the index window exist only in fuel-core, and

@@ -70,6 +70,20 @@ describe('Indexer', () => {
     expect(index.heightForTx(hex(0))).toEqual({ height: 0, txIndex: 0 });
   });
 
+  it('writeOnly keeps entities but no tx rows for a block older than retention', () => {
+    const { index, indexer } = make(1);
+    indexer.indexBlock(blk(200_000));
+    const old = blk(5);
+    old.transactions[0].outputs = [
+      { __typename: 'ContractCreated', contract: hex(77) },
+    ];
+    const partitions = index.partitionRanges().length;
+    indexer.writeOnly(old);
+    expect(index.partitionRanges().length).toBe(partitions);
+    expect(index.heightForTx(hex(5))).toBeNull();
+    expect(index.contracts({ limit: 10 }).map((c) => c.height)).toEqual([5]);
+  });
+
   it('writeOnly never touches meta', () => {
     const { index, indexer } = make();
     indexer.indexBlock(blk(200));

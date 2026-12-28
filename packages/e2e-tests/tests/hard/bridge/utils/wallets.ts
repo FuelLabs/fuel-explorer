@@ -1,3 +1,4 @@
+import type { FuelWalletTestHelper } from '@fuels/playwright-utils';
 import type { BrowserContext, Page } from '@playwright/test';
 import { Provider, Wallet } from 'fuels';
 import { mnemonicToAccount } from 'viem/accounts';
@@ -43,12 +44,48 @@ export const connectToMetamask = async (page: Page) => {
   await acceptMetaMaskAccessWithNetworkSwitch();
 };
 
+/**
+ * Runs the Fuel Wallet onboarding and adds the local network.
+ *
+ * The wallet ignores "Test connection" while it is still refreshing its network
+ * list, and `walletSetup` clicks it only once. On slow CI runners the two
+ * overlap, so the review card never appears. The dialog stays open with the form
+ * filled, so click again and finish adding the network from there.
+ */
+const walletSetupWithRetry = async (
+  options: Parameters<typeof FuelWalletTestHelper.walletSetup>[0],
+) => {
+  const WalletTestHelper = await getFuelWalletTestHelper();
+  try {
+    return await WalletTestHelper.walletSetup(options);
+  } catch (error) {
+    const walletPage = options.context
+      .pages()
+      .find((page) => page.url().includes('/popup.html#/wallet'));
+    if (!walletPage) throw error;
+
+    // Only recover from the ignored click; any other failure is a real one.
+    const testConnection = walletPage.getByLabel('Test connection');
+    const review = walletPage.getByText("You're adding this network");
+    if (!(await testConnection.or(review).first().isVisible())) throw error;
+
+    console.log('Wallet ignored "Test connection", clicking it again');
+    await testExpect(async () => {
+      if (!(await review.isVisible())) {
+        await testConnection.click({ timeout: 5000 });
+      }
+      await testExpect(review).toBeVisible({ timeout: 5000 });
+    }).toPass({ timeout: 30000 });
+    await walletPage.getByLabel('Add new network').click();
+    return new WalletTestHelper(options.context);
+  }
+};
+
 export const setupFuelWallet = async ({
   page: _,
   context,
   extensionId,
 }: { page: Page; context: BrowserContext; extensionId: string }) => {
-  const FuelWalletTestHelper = await getFuelWalletTestHelper();
   const FUEL_MNEMONIC = await getFuelMnemonic();
 
   console.log('Creating Fuel Provider with URL:', PROVIDER_URL);
@@ -59,7 +96,7 @@ export const setupFuelWallet = async ({
   console.log('Chain name:', chainName);
   console.log('Chain ID:', Number(chainId));
   // Use the correct object parameter structure for walletSetup
-  const fuelWalletTestHelper = await FuelWalletTestHelper.walletSetup({
+  const fuelWalletTestHelper = await walletSetupWithRetry({
     context,
     fuelExtensionId: extensionId,
     fuelProvider: {
@@ -89,7 +126,6 @@ export const setupFuelWalletNetwork = async ({
   context,
   extensionId,
 }: { page: Page; context: BrowserContext; extensionId: string }) => {
-  const FuelWalletTestHelper = await getFuelWalletTestHelper();
   const FUEL_MNEMONIC = await getFuelMnemonic();
 
   console.log('net Creating Fuel Provider with URL:', PROVIDER_URL);
@@ -98,7 +134,7 @@ export const setupFuelWalletNetwork = async ({
   const chainName = (await fuelProvider.fetchChain()).name;
 
   // Use the correct object parameter structure for walletSetup
-  const fuelWalletTestHelper = await FuelWalletTestHelper.walletSetup({
+  const fuelWalletTestHelper = await walletSetupWithRetry({
     context,
     fuelExtensionId: extensionId,
     fuelProvider: {

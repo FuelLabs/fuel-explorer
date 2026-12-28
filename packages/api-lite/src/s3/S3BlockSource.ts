@@ -1,3 +1,4 @@
+import type { Readable } from 'node:stream';
 import { gunzipSync } from 'node:zlib';
 import { GetObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { MAX_BLOCK_BYTES } from '../blockLimits';
@@ -68,13 +69,25 @@ export function createS3Fetcher(opts: {
     ...(opts.endpoint ? { endpoint: opts.endpoint, forcePathStyle: true } : {}),
   });
   return async (key) => {
+    // The SDK has no overall timeout of its own, and its signal stops covering
+    // the request once headers arrive, so the body is destroyed separately.
+    const signal = AbortSignal.timeout(S3_FETCH_TIMEOUT_MS);
     try {
       const out = await client.send(
         new GetObjectCommand({ Bucket: opts.bucket, Key: key }),
+        { abortSignal: signal },
       );
-      const body = await out.Body?.transformToByteArray();
-      if (!body) throw new Error(`empty body for ${key}`);
-      return body;
+      const stream = out.Body as (typeof out.Body & Readable) | undefined;
+      const onAbort = () =>
+        stream?.destroy(new Error(`S3 GET ${key} timed out reading the body`));
+      signal.addEventListener('abort', onAbort, { once: true });
+      try {
+        const body = await stream?.transformToByteArray();
+        if (!body) throw new Error(`empty body for ${key}`);
+        return body;
+      } finally {
+        signal.removeEventListener('abort', onAbort);
+      }
     } catch (error) {
       if (isNoSuchKey(error)) return null;
       throw error;
