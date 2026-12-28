@@ -6,7 +6,9 @@ import type {
 } from '~/graphql/generated/sdk-provider';
 import DataCache from '~/infra/cache/DataCache';
 import { convertToUsd } from '~/infra/dao/utils';
+import { NodeUnavailable } from '../../fuelcore/FuelCoreClient';
 import { parseTxCursor, txCursor } from '../../index/Index';
+import { OverloadedError } from '../../util/Gate';
 import type { AppContext } from '../context';
 import {
   type PageArgs,
@@ -150,7 +152,10 @@ async function locateTx(
     if (block?.transactions[local.txIndex]?.id === hash)
       return { block, index: local.txIndex };
   }
-  const height = await ctx.client.heightForTx(hash);
+  const height = await ctx.client.heightForTx(hash).catch((e) => {
+    if (e instanceof NodeUnavailable) throw new OverloadedError('fuel-core');
+    throw e;
+  });
   if (height == null) return null;
   const block = await ctx.store.get(height);
   if (!block) return null;

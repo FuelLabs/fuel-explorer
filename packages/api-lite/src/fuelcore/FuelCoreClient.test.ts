@@ -1,4 +1,4 @@
-import { FuelCoreClient } from './FuelCoreClient';
+import { FuelCoreClient, NodeUnavailable } from './FuelCoreClient';
 
 const fakeBlock = { __typename: 'Block', height: '42', id: '0xabc' };
 
@@ -26,6 +26,7 @@ describe('FuelCoreClient', () => {
         },
       })),
     );
+    // Malformed ids are never grouped, so this is the single-lookup path.
     expect(await c.heightForTx('0xab')).toBe(77);
     const none = new FuelCoreClient(
       'http://x',
@@ -336,6 +337,104 @@ describe('FuelCoreClient', () => {
     await new FuelCoreClient('http://x', f).latestHeight();
     expect(seenSignal).toBeInstanceOf(AbortSignal);
     expect(seenSignal?.aborted).toBe(false);
+  });
+
+  describe('grouped transaction lookups', () => {
+    const id = (n: number) => `0x${n.toString(16).padStart(64, '0')}`;
+    const refused = () => new Response('<!doctype html>', { status: 429 });
+    type Body = { query: string; variables: Record<string, string> };
+
+    // Answers each id with its own number as the height.
+    function node(
+      override: (body: Body, call: number) => Response | undefined = () =>
+        undefined,
+    ) {
+      const bodies: Body[] = [];
+      const impl = (async (_url: string, init: { body: string }) => {
+        const body = JSON.parse(init.body) as Body;
+        bodies.push(body);
+        const custom = override(body, bodies.length);
+        if (custom) return custom;
+        const data = Object.fromEntries(
+          Object.entries(body.variables).map(([k, hash]) => [
+            k.replace('i', 't'),
+            { status: { block: { height: String(Number(hash)) } } },
+          ]),
+        );
+        return new Response(JSON.stringify({ data }));
+      }) as unknown as typeof fetch;
+      return {
+        bodies,
+        client: new FuelCoreClient('http://x', impl, 60_000, 1),
+      };
+    }
+
+    it('sends lookups made together as one request, asking once per id', async () => {
+      const { bodies, client } = node();
+      const ids = [...Array.from({ length: 20 }, (_, i) => id(i + 1)), id(1)];
+      const heights = await Promise.all(ids.map((h) => client.heightForTx(h)));
+      expect(heights).toEqual(ids.map(Number));
+      expect(bodies).toHaveLength(1);
+      expect(Object.keys(bodies[0].variables)).toHaveLength(20);
+    });
+
+    it('splits a large group into requests of 40', async () => {
+      const { bodies, client } = node();
+      await Promise.all(
+        Array.from({ length: 41 }, (_, i) => client.heightForTx(id(i + 1))),
+      );
+      expect(bodies.map((b) => Object.keys(b.variables).length)).toEqual([
+        40, 1,
+      ]);
+    });
+
+    it('keeps a malformed id from failing the others', async () => {
+      const { client } = node((body) =>
+        body.variables.id
+          ? new Response(JSON.stringify({ errors: [{ message: 'bad id' }] }))
+          : undefined,
+      );
+      const [good, bad] = await Promise.allSettled([
+        client.heightForTx(id(7)),
+        client.heightForTx('0xnope'),
+      ]);
+      expect(good).toMatchObject({ value: 7 });
+      expect(bad).toMatchObject({ status: 'rejected' });
+    });
+
+    it('fails only the id the node reports an error for', async () => {
+      const { client } = node(
+        () =>
+          new Response(
+            JSON.stringify({
+              data: { t0: { status: { block: { height: '7' } } }, t1: null },
+              errors: [{ message: 'boom', path: ['t1'] }],
+            }),
+          ),
+      );
+      const [good, bad] = await Promise.allSettled([
+        client.heightForTx(id(7)),
+        client.heightForTx(id(8)),
+      ]);
+      expect(good).toMatchObject({ value: 7 });
+      expect(bad).toMatchObject({ reason: new Error('fuel-core: boom') });
+    });
+
+    it('retries a refused group once', async () => {
+      const { bodies, client } = node((_, call) =>
+        call === 1 ? refused() : undefined,
+      );
+      expect(await client.heightForTx(id(7))).toBe(7);
+      expect(bodies).toHaveLength(2);
+    });
+
+    it('gives up after the second refusal', async () => {
+      const { bodies, client } = node(refused);
+      await expect(client.heightForTx(id(7))).rejects.toBeInstanceOf(
+        NodeUnavailable,
+      );
+      expect(bodies).toHaveLength(2);
+    });
   });
 
   describe('blockJson', () => {
