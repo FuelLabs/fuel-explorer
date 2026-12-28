@@ -513,6 +513,44 @@ describe('Index', () => {
     expect(idx.heightForTx(hex(500))).toEqual({ height: 150, txIndex: 0 });
   });
 
+  it('keeps a half-emptied partition hidden after a restart and finishes dropping it', async () => {
+    idx.close();
+    const dir = mkdtempSync(join(tmpdir(), 'index-restart-'));
+    const path = join(dir, 'index.db');
+    const open = () =>
+      new Index(path, { bucketBlocks: 100, drainChunkRows: 4 });
+    try {
+      idx = open();
+      for (let h = 0; h < 10; h++)
+        idx.writeBlock(block(h, [{ id: hex(h + 1), accounts: [hex(77)] }]));
+      idx.writeBlock(block(150, [{ id: hex(500), accounts: [hex(77)] }]));
+      await expect(
+        idx.dropExpiredPartitions(100, async () => {
+          throw new Error('stopped');
+        }),
+      ).rejects.toThrow('stopped');
+      idx.close();
+
+      idx = open();
+      expect(idx.drainPending).toBe(true);
+      expect(idx.partitionRanges()).toEqual([{ start: 100, end: 199 }]);
+      expect(idx.heightForTx(hex(10))).toBeNull();
+      expect(idx.countForAccount(hex(77), 10)).toBe(1);
+      expect(await idx.dropExpiredPartitions(0)).toBe(1);
+      expect(idx.drainPending).toBe(false);
+      idx.close();
+
+      idx = open();
+      expect(idx.drainPending).toBe(false);
+      expect(idx.partitionRanges()).toEqual([{ start: 100, end: 199 }]);
+      expect(idx.heightForTx(hex(500))).toEqual({ height: 150, txIndex: 0 });
+    } finally {
+      idx.close();
+      idx = new Index(':memory:');
+      rmSync(dir, { recursive: true });
+    }
+  });
+
   it('dropExpiredPartitions discards a write to the partition being emptied', async () => {
     idx.close();
     idx = new Index(':memory:', { bucketBlocks: 100, drainChunkRows: 4 });

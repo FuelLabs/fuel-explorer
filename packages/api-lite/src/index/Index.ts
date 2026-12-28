@@ -206,13 +206,11 @@ export class Index {
     this.loadPartitions();
   }
 
-  private tableExists(name: string): boolean {
+  private exists(type: 'table' | 'index', name: string): boolean {
     return (
       this.db
-        .prepare(
-          "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
-        )
-        .get(name) != null
+        .prepare('SELECT 1 FROM sqlite_master WHERE type = ? AND name = ?')
+        .get(type, name) != null
     );
   }
 
@@ -223,7 +221,7 @@ export class Index {
   // keep writing to it so a height never lands in two partitions.
   private loadPartitions(): void {
     const parts: Partition[] = [];
-    if (this.tableExists('txs')) {
+    if (this.exists('table', 'txs')) {
       let range = this.getMeta(LEGACY_RANGE_KEY);
       if (range == null) {
         // One aggregate per statement: SQLite only takes the min/max
@@ -265,7 +263,12 @@ export class Index {
       const bucket = Number(name.slice('txs_p'.length));
       if (Number.isInteger(bucket)) parts.push(this.bucketPartition(bucket));
     }
-    this.partitions = parts.sort((a, b) => b.end - a.end);
+    // A partition is created together with its hash index, and a drain drops that
+    // index first. One without it was being emptied when the process stopped:
+    // it is missing rows, and a hash lookup would scan all of it.
+    const whole = (p: Partition) => this.exists('index', `${p.txs}_hash`);
+    this.partitions = parts.filter(whole).sort((a, b) => b.end - a.end);
+    this.draining = parts.filter((p) => !whole(p));
   }
 
   private bucketPartition(bucket: number): Partition {
@@ -360,6 +363,11 @@ export class Index {
    */
   get writesHeld(): boolean {
     return this.held;
+  }
+
+  /** True while an expired partition still has to be emptied and dropped. */
+  get drainPending(): boolean {
+    return this.draining.length > 0;
   }
 
   oldestPartitionEnd(): number | null {

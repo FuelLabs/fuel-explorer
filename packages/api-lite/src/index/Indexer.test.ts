@@ -246,6 +246,18 @@ describe('Indexer', () => {
     expect(await indexer.backfillStep()).toBe(true);
   });
 
+  it('backfillStep waits until an unfinished drain is done', async () => {
+    const { index, indexer } = make(1);
+    indexer.indexBlock(blk(200_000));
+    const pending = jest
+      .spyOn(index, 'drainPending', 'get')
+      .mockReturnValue(true);
+    expect(await indexer.backfillStep()).toBe(false);
+    expect(index.range().from).toBe(200_000);
+    pending.mockRestore();
+    expect(await indexer.backfillStep()).toBe(true);
+  });
+
   it('backfillStep skips a permanently missing block after 3 consecutive no-progress calls at the same from', async () => {
     const index = new Index(':memory:');
     index.writeBlock(blk(100));

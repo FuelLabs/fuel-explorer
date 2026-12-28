@@ -79,8 +79,10 @@ export class Indexer {
 
   async backfillStep(): Promise<boolean> {
     // A sweep over the size cap empties partitions above floorHeight(); filling
-    // them again meanwhile would lose the rows but keep `indexed_from`.
-    if (this.paused || this.sweeping) return false;
+    // them again before they are gone would lose the rows but keep
+    // `indexed_from`.
+    if (this.paused || this.sweeping || this.opts.index.drainPending)
+      return false;
     const r = this.opts.index.range();
     if (r.from == null) return false;
     const floor = this.floorHeight();

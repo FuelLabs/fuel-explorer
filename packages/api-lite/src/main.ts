@@ -340,12 +340,14 @@ async function main() {
         .then((n) => n && console.log(`disk evict: ${n} files`)),
     DISK_EVICT_INTERVAL_MS,
   );
-  setInterval(() => {
+  const sweep = () =>
     void indexer
       .retention()
       .then((n) => n && console.log(`retention: ${n} rows`))
       .catch((e) => console.error('retention sweep failed', e));
-  }, RETENTION_SWEEP_INTERVAL_MS);
+  setInterval(sweep, RETENTION_SWEEP_INTERVAL_MS);
+  // Backfill waits for a drain the last process left unfinished.
+  if (index.drainPending) sweep();
   setInterval(() => hot.decay(), HOT_DECAY_INTERVAL_MS);
   const loopDelay = monitorEventLoopDelay({ resolution: 20 });
   loopDelay.enable();
