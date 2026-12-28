@@ -14,6 +14,7 @@ import { decodeBlock } from './decoder/block';
 import { AssetDetailsClient } from './fuelcore/AssetDetailsClient';
 import { FuelCoreClient } from './fuelcore/FuelCoreClient';
 import { PriceClient } from './fuelcore/PriceClient';
+import { RateLimiter } from './graphql/rateLimit';
 import { FallbackHeights } from './hot/FallbackHeights';
 import { HotKeys } from './hot/HotKeys';
 import { makePinnedHeights } from './hot/pinnedHeights';
@@ -299,7 +300,14 @@ async function main() {
     bridge = { enabled: true, store: bridgeStore };
   }
 
+  const rateLimiter = new RateLimiter({
+    perMinute: cfg.graphqlFieldsPerMinute,
+    logAbove: cfg.graphqlFieldsLogAbove,
+  });
+  setInterval(() => rateLimiter.report(), 60_000).unref();
+
   const { server: appServer, health } = createApp({
+    rateLimiter,
     store,
     index,
     tip,

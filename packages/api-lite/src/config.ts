@@ -45,6 +45,10 @@ const schema = z
     // ~2 x 10 x ~6 MB measured = ~120 MB, on top of the memory cache and
     // process baseline above.
     BACKFILL_BATCH: num(10),
+    // Top-level GraphQL fields one visitor may ask for. A page needs a few.
+    GRAPHQL_FIELDS_PER_MINUTE: num(240),
+    // Above this a visitor is only logged, to see who a lower limit would hit.
+    GRAPHQL_FIELDS_LOG_ABOVE: num(120),
     S3_CONCURRENCY: num(8),
     // availableParallelism() reports host cores, not a container's CPU quota.
     DECODE_WORKERS: z.coerce
@@ -106,6 +110,8 @@ export type Config = {
   indexMaxBytes: number;
   tipPollMs: number;
   backfillBatch: number;
+  graphqlFieldsPerMinute: number;
+  graphqlFieldsLogAbove: number;
   s3Concurrency: number;
   decodeWorkers: number;
   rpcMaxBlocksPerSecond: number;
@@ -151,6 +157,8 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     indexMaxBytes: e.INDEX_MAX_BYTES,
     tipPollMs: e.TIP_POLL_MS,
     backfillBatch: e.BACKFILL_BATCH,
+    graphqlFieldsPerMinute: e.GRAPHQL_FIELDS_PER_MINUTE,
+    graphqlFieldsLogAbove: e.GRAPHQL_FIELDS_LOG_ABOVE,
     s3Concurrency: e.S3_CONCURRENCY,
     decodeWorkers: e.DECODE_WORKERS,
     rpcMaxBlocksPerSecond: e.RPC_MAX_BLOCKS_PER_SECOND,
