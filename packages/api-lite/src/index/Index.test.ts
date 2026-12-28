@@ -444,14 +444,53 @@ describe('Index', () => {
       seen.push(idx.countForAccount(a, 1001));
     };
     expect(await idx.dropExpiredPartitions(100, pause)).toBe(1);
-    // 10 txs rows and 10 tx_accounts rows at 4 per DELETE: 3 chunks each.
-    expect(seen).toEqual([1, 1, 1, 1, 1, 1]);
+    // 10 txs rows and 10 tx_accounts rows, starting at 4 per DELETE.
+    expect(seen.length).toBeGreaterThan(2);
+    expect(new Set(seen)).toEqual(new Set([1]));
     expect(idx.partitionRanges()).toEqual([{ start: 100, end: 199 }]);
     expect(idx.heightForTx(hex(1))).toBeNull();
     expect(idx.txsForAccount(a, { limit: 10 })).toEqual([
       { height: 150, txIndex: 0 },
     ]);
   });
+
+  it('dropExpiredPartitions drains a file database on a worker while this thread keeps writing', async () => {
+    idx.close();
+    const dir = mkdtempSync(join(tmpdir(), 'index-drain-'));
+    idx = new Index(join(dir, 'index.db'), { bucketBlocks: 5000 });
+    const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      for (let h = 0; h < 5000; h++)
+        idx.writeBlock(
+          block(h, [
+            { id: hex(h + 1), accounts: [hex(h % 50), hex(9000 + h)] },
+          ]),
+        );
+      let done = false;
+      const sweep = idx.dropExpiredPartitions(5000).finally(() => {
+        done = true;
+      });
+      let h = 5000;
+      while (!done) {
+        idx.writeBlock(block(h, [{ id: hex(h + 1) }]));
+        h++;
+        await new Promise((r) => setTimeout(r, 1));
+      }
+      expect(await sweep).toBe(1);
+      expect(h).toBeGreaterThan(5001);
+      expect(idx.partitionRanges().every((p) => p.start >= 5000)).toBe(true);
+      expect(idx.heightForTx(hex(1))).toBeNull();
+      expect(idx.heightForTx(hex(h))).toEqual({ height: h - 1, txIndex: 0 });
+      expect(log).toHaveBeenCalledWith(
+        expect.stringMatching(/emptied txs_p0 \(15000 rows/),
+      );
+    } finally {
+      log.mockRestore();
+      idx.close();
+      idx = new Index(':memory:');
+      rmSync(dir, { recursive: true });
+    }
+  }, 30_000);
 
   it('dropExpiredPartitions retries a partition whose drain failed, without showing it to readers', async () => {
     idx.close();
@@ -471,7 +510,7 @@ describe('Index', () => {
     expect(idx.heightForTx(hex(500))).toEqual({ height: 150, txIndex: 0 });
   });
 
-  it('dropExpiredPartitions forgets a partition re-created by a write during a pause', async () => {
+  it('dropExpiredPartitions discards a write to the partition being emptied', async () => {
     idx.close();
     idx = new Index(':memory:', { bucketBlocks: 100, drainChunkRows: 4 });
     for (let h = 0; h < 10; h++) idx.writeBlock(block(h, [{ id: hex(h + 1) }]));

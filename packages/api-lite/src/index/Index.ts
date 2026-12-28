@@ -5,6 +5,7 @@ import type {
   GQLTransaction,
 } from '~/graphql/generated/sdk-provider';
 import { logSlowStatements } from '../sqlite/logSlowStatements';
+import { DRAIN_CHUNK_ROWS, drainInWorker, drainTables } from './drain';
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS blocks(height INTEGER PRIMARY KEY, block_hash BLOB NOT NULL UNIQUE, time INTEGER NOT NULL, tx_count INTEGER NOT NULL, gas_used INTEGER NOT NULL DEFAULT 0, total_fee INTEGER NOT NULL DEFAULT 0);
@@ -24,13 +25,6 @@ CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 const DEFAULT_BUCKET_BLOCKS = 86_400;
 const LEGACY_RANGE_KEY = 'legacy_tx_range';
 const BUCKET_BLOCKS_KEY = 'bucket_blocks';
-// Rows per DELETE while emptying an expired partition; small enough that one
-// statement stays well under a second on a slow volume.
-const DEFAULT_DRAIN_CHUNK_ROWS = 200;
-const SLOW_DRAIN_LOG_MS = 1000;
-// Rests as long as the chunk took, so requests get at least half of the loop.
-const pauseAfterChunk = (chunkMs: number) =>
-  new Promise<void>((r) => setTimeout(r, chunkMs));
 
 type Partition = {
   txs: string;
@@ -110,6 +104,7 @@ export class Index {
   private partitions: Partition[] = [];
   // Expired and hidden from readers, but not dropped yet.
   private draining: Partition[] = [];
+  private drain: ReturnType<typeof drainInWorker> | null = null;
   private readonly partitionStmts = new Map<string, PartitionStmts>();
 
   constructor(
@@ -118,7 +113,7 @@ export class Index {
   ) {
     this.path = path;
     this.bucketBlocks = opts.bucketBlocks ?? DEFAULT_BUCKET_BLOCKS;
-    this.drainChunkRows = opts.drainChunkRows ?? DEFAULT_DRAIN_CHUNK_ROWS;
+    this.drainChunkRows = opts.drainChunkRows ?? DRAIN_CHUNK_ROWS;
     this.db = new Database(path);
     logSlowStatements(this.db, 'index');
     if (path !== ':memory:') {
@@ -283,6 +278,12 @@ export class Index {
   }
 
   private partitionFor(height: number): Partition {
+    // Rows for a partition being emptied go with it. Creating it again would
+    // rebuild its index over whatever is left.
+    const draining = this.draining.find(
+      (p) => height >= p.start && height <= p.end,
+    );
+    if (draining) return draining;
     const legacy = this.partitions.find(
       (p) => p.legacy && height >= p.start && height <= p.end,
     );
@@ -358,13 +359,13 @@ export class Index {
 
   // Drops every partition whose heights all lie below `floor`. A single DROP
   // TABLE of a full day's partition ran 242-793s on Railway's volumes, all of
-  // it on the event loop, so each table is first emptied in small DELETEs with
-  // `pause()` between them and the DROP only frees what is left. Freed pages
-  // stay on the freelist for the next partition's inserts, so the file does
-  // not shrink and no vacuum runs.
+  // it on the event loop, so each table is first emptied in small DELETEs on a
+  // worker thread and the DROP only frees what is left. Freed pages stay on the
+  // freelist for the next partition's inserts, so the file does not shrink and
+  // no vacuum runs. `pause` is for tests: it drains on this thread instead.
   async dropExpiredPartitions(
     floor: number,
-    pause: (chunkMs: number) => Promise<void> = pauseAfterChunk,
+    pause?: (chunkMs: number) => Promise<void>,
   ): Promise<number> {
     // Readers stop seeing a partition before it is half-emptied. It stays in
     // `draining` until its tables are gone, so a failed sweep is retried.
@@ -382,9 +383,6 @@ export class Index {
         if (p.legacy) this.stmts.metaDel.run(LEGACY_RANGE_KEY);
       })();
       this.partitionStmts.delete(p.txs);
-      // A write below the floor during a pause re-adds the partition through
-      // partitionFor; its table is gone now, so it has to go again.
-      this.partitions = this.partitions.filter((x) => x.txs !== p.txs);
       this.draining = this.draining.filter((x) => x.txs !== p.txs);
       dropped++;
     }
@@ -392,35 +390,31 @@ export class Index {
 
   private async emptyPartition(
     p: Partition,
-    pause: (chunkMs: number) => Promise<void>,
+    pause?: (chunkMs: number) => Promise<void>,
   ): Promise<void> {
-    const started = performance.now();
-    let rows = 0;
-    let chunks = 0;
-    let maxMs = 0;
-    for (const [table, key] of [
-      [p.txs, 'height, tx_index'],
-      [p.accounts, 'account, height, tx_index'],
-    ]) {
-      const del = this.db.prepare(
-        `DELETE FROM ${table} WHERE (${key}) IN (SELECT ${key} FROM ${table} LIMIT ?)`,
+    const tables = [
+      { name: p.txs, key: 'height, tx_index' },
+      { name: p.accounts, key: 'account, height, tx_index' },
+    ];
+    // An in-memory database exists only on this connection.
+    if (pause || this.path === ':memory:') {
+      await drainTables(
+        this.db,
+        tables,
+        this.drainChunkRows,
+        pause ?? (() => new Promise((r) => setImmediate(r))),
       );
-      for (;;) {
-        const t = performance.now();
-        const { changes } = del.run(this.drainChunkRows);
-        const ms = performance.now() - t;
-        maxMs = Math.max(maxMs, ms);
-        if (changes === 0) break;
-        rows += changes;
-        chunks++;
-        await pause(ms);
-      }
+      return;
     }
-    const totalMs = performance.now() - started;
-    if (totalMs >= SLOW_DRAIN_LOG_MS)
+    this.drain = drainInWorker({ path: this.path, tables });
+    try {
+      const { rows, chunks, maxChunkMs, totalMs } = await this.drain.done;
       console.log(
-        `index: emptied ${p.txs} (${rows} rows, ${chunks} chunks) in ${Math.round(totalMs)}ms, slowest chunk ${Math.round(maxMs)}ms`,
+        `index: emptied ${p.txs} (${rows} rows, ${chunks} chunks) in ${totalMs}ms, slowest chunk ${maxChunkMs}ms`,
       );
+    } finally {
+      this.drain = null;
+    }
   }
 
   writeBlock(block: GQLBlock): void {
@@ -828,6 +822,7 @@ export class Index {
   }
 
   close() {
+    this.drain?.stop();
     this.db.close();
   }
 }
