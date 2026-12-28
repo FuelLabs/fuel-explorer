@@ -51,6 +51,20 @@ describe('createApp health()', () => {
     });
   });
 
+  it('is not ok once the index has stopped following the served tip', () => {
+    const index = new Index(':memory:');
+    index.setRange(1, 1000);
+    const at = (servedTip: number) =>
+      createApp(
+        fakeCtx({
+          index,
+          tip: { servedTip, fuelCoreTip: servedTip, fuelCoreUp: true } as any,
+        }),
+      ).health();
+    expect(at(1000)).toMatchObject({ ok: true, lag: 0, indexLag: 0 });
+    expect(at(1101)).toMatchObject({ ok: false, lag: 0, indexLag: 101 });
+  });
+
   it('reports index.gaps as empty when nothing has been skipped', () => {
     const { health } = createApp(fakeCtx());
     expect(health().index).toMatchObject({ gaps: { count: 0, heights: [] } });

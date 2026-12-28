@@ -38,7 +38,8 @@ type Opts = {
   memoryBytes: number;
   diskBytes: number;
   concurrency: number;
-  onDecoded?: (block: GQLBlock) => void;
+  /** Returning false keeps the block out of the disk cache, so it is offered again. */
+  onDecoded?: (block: GQLBlock) => unknown;
   // Heights disk eviction must never remove even when they're the oldest
   // tracked entries (e.g. blocks referenced by hot accounts/txs); recomputed
   // by the caller on its own schedule, not cached here. A fully (or mostly)
@@ -494,7 +495,7 @@ export class BlockStore {
     // onDecoded), permanently skipping that height's index. writeBlock is
     // INSERT OR IGNORE per row (see index/Index.ts), so re-indexing the same
     // block on a later re-fetch is a no-op, not a duplicate.
-    this.opts.onDecoded?.(block);
+    if (this.opts.onDecoded?.(block) === false) return block;
     await this.writeDisk(height, json, loaded.gz);
     return block;
   }

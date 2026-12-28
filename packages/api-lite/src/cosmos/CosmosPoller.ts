@@ -30,6 +30,8 @@ type Opts = {
   pollMs?: number;
   fetchImpl?: typeof fetch;
   onLog?: (msg: string) => void;
+  /** While true, nothing is written; the height is fetched again next tick. */
+  held?: () => boolean;
 };
 
 export function defaultCosmosRestUrl(fuelProviderUrl: string): string {
@@ -114,6 +116,7 @@ export class CosmosPoller {
           );
           break;
         }
+        if (this.opts.held?.()) break;
         // An empty block still advances the cursor like a non-empty one.
         this.insertTxs(body.tx_responses);
         this.opts.index.setCursor(height);
@@ -165,6 +168,7 @@ export class CosmosPoller {
         ),
       );
     }
+    if (this.opts.held?.()) throw new Error('index writes are on hold');
     for (const body of bodies) this.insertTxs(body.tx_responses);
     this.opts.onLog?.(
       `CosmosPoller: repaired sequencer blocks ${heights.join(', ')} for L1 block ${ethBlockHeight}`,

@@ -10,6 +10,8 @@ CREATE TABLE IF NOT EXISTS hot_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 export type HotKind = 'account' | 'tx' | 'block';
 
 export type HotKeysOpts = {
+  /** While true, hits stay buffered and decay waits. */
+  held?: () => boolean;
   // Injectable clock for decay()'s 24h gate; defaults to Date.now.
   now?: () => number;
 };
@@ -39,7 +41,10 @@ export class HotKeys {
     metaSet: Database.Statement;
   };
 
-  constructor(path: string, opts: HotKeysOpts = {}) {
+  constructor(
+    path: string,
+    private readonly opts: HotKeysOpts = {},
+  ) {
     this.now = opts.now ?? Date.now;
     this.db = new Database(path);
     logSlowStatements(this.db, 'hot');
@@ -99,7 +104,7 @@ export class HotKeys {
    * it's logged and the buffered hits for this round are dropped.
    */
   flush(): void {
-    if (this.buffer.size === 0) return;
+    if (this.buffer.size === 0 || this.opts.held?.()) return;
     const entries: { kind: HotKind; key: string; hits: number }[] = [];
     for (const [kind, byKey] of this.buffer) {
       for (const [key, hits] of byKey) entries.push({ kind, key, hits });
@@ -156,6 +161,7 @@ export class HotKeys {
    * next tick retries once `now` clears it again.
    */
   decay(): void {
+    if (this.opts.held?.()) return;
     try {
       const now = this.now();
       const row = this.stmts.metaGet.get(LAST_DECAY_META_KEY) as

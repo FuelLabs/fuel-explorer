@@ -84,6 +84,19 @@ describe('Indexer', () => {
     expect(index.contracts({ limit: 10 }).map((c) => c.height)).toEqual([5]);
   });
 
+  it('writes nothing while the index has writes on hold', async () => {
+    const { index, indexer } = make();
+    indexer.indexBlock(blk(200));
+    const held = jest.spyOn(index, 'writesHeld', 'get').mockReturnValue(true);
+    expect(indexer.writeOnly(blk(150))).toBe(false);
+    expect(await indexer.backfillStep()).toBe(false);
+    expect(index.range()).toEqual({ from: 200, to: 200 });
+    expect(index.heightForTx(hex(150))).toBeNull();
+    held.mockRestore();
+    expect(indexer.writeOnly(blk(150))).toBe(true);
+    expect(await indexer.backfillStep()).toBe(true);
+  });
+
   it('writeOnly never touches meta', () => {
     const { index, indexer } = make();
     indexer.indexBlock(blk(200));

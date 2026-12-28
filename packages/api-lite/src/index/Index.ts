@@ -105,6 +105,7 @@ export class Index {
   // Expired and hidden from readers, but not dropped yet.
   private draining: Partition[] = [];
   private drain: ReturnType<typeof drainInWorker> | null = null;
+  private held = false;
   private readonly partitionStmts = new Map<string, PartitionStmts>();
 
   constructor(
@@ -352,6 +353,15 @@ export class Index {
     return this.partitions.map(({ start, end }) => ({ start, end }));
   }
 
+  /**
+   * True while another thread holds this file's write lock for a long time. A
+   * write would block the event loop for busy_timeout and then fail, so every
+   * connection to the file has to wait for this to clear.
+   */
+  get writesHeld(): boolean {
+    return this.held;
+  }
+
   oldestPartitionEnd(): number | null {
     const oldest = this.partitions[this.partitions.length - 1];
     return oldest ? oldest.end : null;
@@ -406,13 +416,16 @@ export class Index {
       );
       return;
     }
-    this.drain = drainInWorker({ path: this.path, tables });
+    this.drain = drainInWorker({ path: this.path, tables }, (held) => {
+      this.held = held;
+    });
     try {
       const { rows, chunks, maxChunkMs, totalMs } = await this.drain.done;
       console.log(
         `index: emptied ${p.txs} (${rows} rows, ${chunks} chunks) in ${totalMs}ms, slowest chunk ${maxChunkMs}ms`,
       );
     } finally {
+      this.held = false;
       this.drain = null;
     }
   }

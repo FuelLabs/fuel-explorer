@@ -45,10 +45,13 @@ export class Indexer {
 
   // A block older than the retention window is only being viewed. Indexing its
   // transactions would create a partition the next sweep has to drop again.
-  writeOnly(block: GQLBlock): void {
+  // Returns false if nothing was written because writes are on hold.
+  writeOnly(block: GQLBlock): boolean {
+    if (this.opts.index.writesHeld) return false;
     if (Number(block.height) < this.floorHeight())
       this.opts.index.writeEntities(block);
     else this.opts.index.writeBlock(block);
+    return true;
   }
 
   indexBlock(block: GQLBlock): void {
@@ -85,6 +88,7 @@ export class Indexer {
     const to = r.from - 1;
     const from = Math.max(floor, to - this.opts.batch + 1);
     const blocks = await this.opts.store.getRange(from, to, 'system');
+    if (this.opts.index.writesHeld) return false;
     // main.ts's hourly retention sweep can run its own deleteBelow (which
     // itself calls setFrom to bump indexed_from forward to the new floor)
     // while the fetch above is in flight. If indexed_from has moved past

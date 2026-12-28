@@ -472,11 +472,14 @@ describe('Index', () => {
       });
       let h = 5000;
       while (!done) {
-        idx.writeBlock(block(h, [{ id: hex(h + 1) }]));
-        h++;
+        if (!idx.writesHeld) {
+          idx.writeBlock(block(h, [{ id: hex(h + 1) }]));
+          h++;
+        }
         await new Promise((r) => setTimeout(r, 1));
       }
       expect(await sweep).toBe(1);
+      expect(idx.writesHeld).toBe(false);
       expect(h).toBeGreaterThan(5001);
       expect(idx.partitionRanges().every((p) => p.start >= 5000)).toBe(true);
       expect(idx.heightForTx(hex(1))).toBeNull();

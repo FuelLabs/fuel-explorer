@@ -151,6 +151,27 @@ describe('L1Poller', () => {
     index.close();
   });
 
+  it('writes nothing and keeps the cursor while writes are held', async () => {
+    const index = new L1Index(':memory:');
+    index.seed('mainnet', CONTRACT.block_height);
+    let held = true;
+    const poller = new L1Poller({
+      index,
+      client: fakeClient([messageSentLog()]),
+      network: 'mainnet',
+      held: () => held,
+    });
+    const rows = () =>
+      index.queryLogs({ contractHash: CONTRACT.contract_hash }).length;
+    await poller.syncContract(CONTRACT, 21039450n);
+    expect(rows()).toBe(0);
+    expect(index.cursor(CONTRACT.contract_hash)).toBe(CONTRACT.block_height);
+    held = false;
+    await poller.syncContract(CONTRACT, 21039450n);
+    expect(rows()).toBe(1);
+    index.close();
+  });
+
   it('never requests a window wider than 1000 blocks even when the finalized tip is far ahead', async () => {
     const index = new L1Index(':memory:');
     index.seed('mainnet', CONTRACT.block_height);

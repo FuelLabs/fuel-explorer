@@ -83,8 +83,7 @@ async function main() {
   console.log(`chainId=${params.chainId} baseAssetId=${params.baseAssetId}`);
 
   const index = new Index(INDEX_DB_PATH);
-  const repaired = index.deleteAboveRange();
-  console.log(`index repair: deleted ${repaired} rows above indexed_to`);
+  const held = () => index.writesHeld;
   // Fire-and-forget: backfills registry-known SRC20 assets for this chain so
   // assetsByContract/asset can serve a contract deployed before this process
   // ever started, without blocking boot on a verified-assets.fuel.network fetch.
@@ -92,7 +91,7 @@ async function main() {
     .then((n) => console.log(`asset seed: ${n} registry assets seeded`))
     .catch((e) => console.error('asset seed failed, boot continuing', e));
   console.log(`block source: ${cfg.blockSource}`);
-  const hot = new HotKeys(INDEX_DB_PATH);
+  const hot = new HotKeys(INDEX_DB_PATH, { held });
   const fallbackHeights = new FallbackHeights();
   const pinned = makePinnedHeights(hot, index, fallbackHeights);
   // Under s3 the rpc source only serves heights the archive lacks, so it
@@ -184,9 +183,14 @@ async function main() {
       );
     }
   }
+  // After the reset above there is no range to repair to: rows past the old
+  // `to` are kept and backfill writes over them.
+  const repaired = index.deleteAboveRange();
+  console.log(`index repair: deleted ${repaired} rows above indexed_to`);
   const tip = new TipTracker({
     client,
     store,
+    held,
     pollMs: cfg.tipPollMs,
     onBlock: (b) => indexer.indexBlock(b),
     initialServedTip: seed,
@@ -217,6 +221,7 @@ async function main() {
   console.log(`cosmos rest: ${cosmosRestBase}`);
   const cosmosPoller = new CosmosPoller({
     index: cosmosIndex,
+    held,
     restBase: cosmosRestBase,
     startHeight: cfg.cosmosStartHeight,
     onLog: (m) => console.log(m),
@@ -257,6 +262,7 @@ async function main() {
     );
     l1Poller = new L1Poller({
       index: idx,
+      held,
       client: createL1Client(l1Client),
       network: cfg.fuelChain,
       onLog: (m) => console.log(m),

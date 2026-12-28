@@ -57,6 +57,49 @@ describe('TipTracker', () => {
     expect(t.servedTip).toBe(103);
   });
 
+  it('offers a block again when onBlock throws, instead of skipping it', async () => {
+    const seen: number[] = [];
+    let locked = true;
+    const t = new TipTracker({
+      client: { latestHeight: async () => 104 },
+      store: rangeStore(() => true),
+      pollMs: 1000,
+      initialServedTip: 100,
+      onBlock: (b) => {
+        if (locked && Number(b.height) === 102)
+          throw new Error('database is locked');
+        seen.push(Number(b.height));
+      },
+    });
+    const error = jest.spyOn(console, 'error').mockImplementation(() => {});
+    await t.tick();
+    error.mockRestore();
+    expect(t.servedTip).toBe(101);
+    locked = false;
+    await t.tick();
+    expect(t.servedTip).toBe(104);
+    expect(seen).toEqual([101, 102, 103, 104]);
+  });
+
+  it('fetches and passes on nothing while held, but keeps reading the head', async () => {
+    const calls: [number, number][] = [];
+    let held = true;
+    const t = new TipTracker({
+      client: { latestHeight: async () => 104 },
+      store: rangeStore(() => true, calls),
+      pollMs: 1000,
+      initialServedTip: 100,
+      held: () => held,
+    });
+    await t.tick();
+    expect(calls).toEqual([]);
+    expect(t.fuelCoreTip).toBe(104);
+    expect(t.servedTip).toBe(100);
+    held = false;
+    await t.tick();
+    expect(t.servedTip).toBe(104);
+  });
+
   it('marks fuel-core down on error and keeps the last tip', async () => {
     let fail = false;
     const t = new TipTracker({
