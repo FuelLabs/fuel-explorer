@@ -7,6 +7,8 @@ type Opts = {
   pollMs: number;
   onBlock?: (block: GQLBlock) => void;
   initialServedTip?: number;
+  /** While true, no block is fetched or passed to onBlock. */
+  held?: () => boolean;
   /** Blocks fetched per store.getRange call within a tick. Default 20. */
   batch?: number;
   /** Fires at the end of every tick with fuelCoreTip - servedTip. */
@@ -111,14 +113,16 @@ export class TipTracker {
       try {
         for (
           let batches = 0;
-          batches < MAX_BATCHES_PER_TICK && this.servedTip < this.fuelCoreTip;
+          batches < MAX_BATCHES_PER_TICK &&
+          this.servedTip < this.fuelCoreTip &&
+          !this.opts.held?.();
           batches++
         ) {
           const start =
             this.servedTip === 0 ? this.fuelCoreTip : this.servedTip + 1;
           const end = Math.min(this.fuelCoreTip, start + batchSize - 1);
           const blocks = await this.opts.store.getRange(start, end, 'system');
-          if (abandoned()) return;
+          if (abandoned() || this.opts.held?.()) return;
           let sawMissing = false;
           for (let h = start; h <= end; h++) {
             const block = blocks[h - start];
@@ -126,8 +130,10 @@ export class TipTracker {
               sawMissing = true;
               break;
             }
-            this.servedTip = h;
+            // Only a block onBlock accepted counts as served: skipping one it
+            // threw on would leave a hole the index can never extend past.
             this.opts.onBlock?.(block);
+            this.servedTip = h;
           }
           // A batch smaller than the full request (near the tip) or one that
           // stopped on a missing block does not warrant fetching another

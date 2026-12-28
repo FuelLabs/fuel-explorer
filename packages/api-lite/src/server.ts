@@ -18,6 +18,8 @@ import { buildAssetDetails } from './rest/assetDetails';
 import { buildAssetBody } from './rest/assets';
 import { type RestRouterDeps, handleRestRequest } from './rest/router';
 
+const MAX_INDEX_LAG_BLOCKS = 100;
+
 // `indexer`, `blockSource` and `cosmos` are optional so existing
 // AppContext-only callers (tests) keep compiling; main.ts passes all three so
 // /health can report them.
@@ -67,33 +69,40 @@ export function createApp(ctx: AppDeps) {
     maskedErrors: process.env.NODE_ENV === 'production',
     context: () => gqlCtx,
   });
-  const health = () => ({
-    ok: ctx.tip.servedTip > 0,
-    fuelCore: ctx.tip.fuelCoreUp ? 'up' : 'down',
-    fuelCoreTip: ctx.tip.fuelCoreTip,
-    servedTip: ctx.tip.servedTip,
-    lag: ctx.tip.fuelCoreTip - ctx.tip.servedTip,
-    backfillPaused: ctx.indexer?.backfillPaused ?? false,
-    blockSource: ctx.blockSource ?? 's3',
-    index: { ...ctx.index.range(), gaps: ctx.index.gaps() },
-    indexBytes: ctx.index.fileBytes(),
-    hot: ctx.hot.counts(),
-    rss: process.memoryUsage().rss,
-    cosmos: ctx.cosmos
-      ? {
-          cursor: ctx.cosmos.cursor,
-          tip: ctx.cosmos.tip,
-          tipAt: ctx.cosmos.tipAt,
-        }
-      : undefined,
-    l1: ctx.l1
-      ? {
-          enabled: ctx.l1.enabled,
-          cursors: ctx.l1.cursors(),
-          rpc: ctx.l1.rpc?.(),
-        }
-      : undefined,
-  });
+  const health = () => {
+    const range = ctx.index.range();
+    // The two move together, so any real distance means the index is stuck.
+    const indexLag =
+      range.to == null ? null : Math.max(0, ctx.tip.servedTip - range.to);
+    return {
+      ok: ctx.tip.servedTip > 0 && (indexLag ?? 0) <= MAX_INDEX_LAG_BLOCKS,
+      fuelCore: ctx.tip.fuelCoreUp ? 'up' : 'down',
+      fuelCoreTip: ctx.tip.fuelCoreTip,
+      servedTip: ctx.tip.servedTip,
+      lag: ctx.tip.fuelCoreTip - ctx.tip.servedTip,
+      backfillPaused: ctx.indexer?.backfillPaused ?? false,
+      blockSource: ctx.blockSource ?? 's3',
+      indexLag,
+      index: { ...range, gaps: ctx.index.gaps() },
+      indexBytes: ctx.index.fileBytes(),
+      hot: ctx.hot.counts(),
+      rss: process.memoryUsage().rss,
+      cosmos: ctx.cosmos
+        ? {
+            cursor: ctx.cosmos.cursor,
+            tip: ctx.cosmos.tip,
+            tipAt: ctx.cosmos.tipAt,
+          }
+        : undefined,
+      l1: ctx.l1
+        ? {
+            enabled: ctx.l1.enabled,
+            cursors: ctx.l1.cursors(),
+            rpc: ctx.l1.rpc?.(),
+          }
+        : undefined,
+    };
+  };
   const server = createServer((req, res) => {
     if (req.url === '/health') {
       const h = health();

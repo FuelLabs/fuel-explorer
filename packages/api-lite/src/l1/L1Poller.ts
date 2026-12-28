@@ -40,6 +40,8 @@ type Opts = {
   /** Minimum delay between two contracts' getLogs calls within one tick. */
   throttleMs?: number;
   onLog?: (message: string) => void;
+  /** While true, nothing is written; the window is fetched again next tick. */
+  held?: () => boolean;
 };
 
 export class L1Poller {
@@ -199,7 +201,7 @@ export class L1Poller {
           args,
         });
       }
-      if (timestampFetchFailed) return;
+      if (timestampFetchFailed || this.opts.held?.()) return;
 
       this.opts.index.insertLogs(rows);
       this.opts.index.advance(contract.contract_hash, Number(toBlock) + 1);

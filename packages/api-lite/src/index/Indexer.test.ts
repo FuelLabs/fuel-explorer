@@ -84,6 +84,19 @@ describe('Indexer', () => {
     expect(index.contracts({ limit: 10 }).map((c) => c.height)).toEqual([5]);
   });
 
+  it('writes nothing while the index has writes on hold', async () => {
+    const { index, indexer } = make();
+    indexer.indexBlock(blk(200));
+    const held = jest.spyOn(index, 'writesHeld', 'get').mockReturnValue(true);
+    expect(indexer.writeOnly(blk(150))).toBe(false);
+    expect(await indexer.backfillStep()).toBe(false);
+    expect(index.range()).toEqual({ from: 200, to: 200 });
+    expect(index.heightForTx(hex(150))).toBeNull();
+    held.mockRestore();
+    expect(indexer.writeOnly(blk(150))).toBe(true);
+    expect(await indexer.backfillStep()).toBe(true);
+  });
+
   it('writeOnly never touches meta', () => {
     const { index, indexer } = make();
     indexer.indexBlock(blk(200));
@@ -220,6 +233,29 @@ describe('Indexer', () => {
     expect(indexer.backfillPaused).toBe(false);
     expect(await indexer.backfillStep()).toBe(true);
     expect(calls).toBe(1);
+  });
+
+  it('backfillStep waits while a retention sweep is running', async () => {
+    const { index, indexer } = make(1);
+    indexer.indexBlock(blk(200_000));
+    index.writeBlock(blk(100));
+    const sweep = indexer.retention();
+    expect(await indexer.backfillStep()).toBe(false);
+    expect(index.range().from).toBe(200_000);
+    await sweep;
+    expect(await indexer.backfillStep()).toBe(true);
+  });
+
+  it('backfillStep waits until an unfinished drain is done', async () => {
+    const { index, indexer } = make(1);
+    indexer.indexBlock(blk(200_000));
+    const pending = jest
+      .spyOn(index, 'drainPending', 'get')
+      .mockReturnValue(true);
+    expect(await indexer.backfillStep()).toBe(false);
+    expect(index.range().from).toBe(200_000);
+    pending.mockRestore();
+    expect(await indexer.backfillStep()).toBe(true);
   });
 
   it('backfillStep skips a permanently missing block after 3 consecutive no-progress calls at the same from', async () => {

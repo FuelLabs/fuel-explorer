@@ -17,6 +17,18 @@ describe('HotKeys', () => {
     hot.close();
   });
 
+  it('keeps hits buffered while writes are held', () => {
+    let held = true;
+    const hot = new HotKeys(':memory:', { held: () => held });
+    hot.hit('account', '0xaa');
+    hot.flush();
+    expect(hot.hits('account', '0xaa')).toBe(0);
+    held = false;
+    hot.flush();
+    expect(hot.hits('account', '0xaa')).toBe(1);
+    hot.close();
+  });
+
   it('ignores keys longer than any real id', () => {
     const hot = new HotKeys(':memory:');
     hot.hit('account', `0x${'a'.repeat(200)}`);

@@ -34,6 +34,7 @@ import { FinalizationPeriods } from './staking/finalization';
 import { WithdrawProofCache, defaultCosmosIndexerUrl } from './staking/proof';
 import { BlockStore } from './store/BlockStore';
 import { DecodeWorkerPool } from './store/DecodeWorkerPool';
+import { startWatchdog } from './watchdog';
 
 const CHAIN_PARAMS_RETRY_MAX_DELAY_MS = 30_000;
 const PAUSE_BACKFILL_LAG_BLOCKS = 100;
@@ -45,6 +46,10 @@ const HEALTH_LOG_INTERVAL_MS = 60 * 1000;
 const HOT_DECAY_INTERVAL_MS = 60 * 60 * 1000;
 const DISK_PROBE_INTERVAL_MS = 15 * 1000;
 const SLOW_DISK_PROBE_MS = 1000;
+// Single statements on Railway's volumes have blocked the loop for up to 793s
+// and then finished. Killing the process rolls them back and costs a restart of
+// several minutes, so only a longer stall counts as wedged.
+const WATCHDOG_STALL_MS = 20 * 60 * 1000;
 // Retries forever instead of exiting, so a fuel-core outage at boot doesn't
 // crash-loop the container; once up, cached blocks can still be served while
 // this keeps retrying in the background.
@@ -78,8 +83,7 @@ async function main() {
   console.log(`chainId=${params.chainId} baseAssetId=${params.baseAssetId}`);
 
   const index = new Index(INDEX_DB_PATH);
-  const repaired = index.deleteAboveRange();
-  console.log(`index repair: deleted ${repaired} rows above indexed_to`);
+  const held = () => index.writesHeld;
   // Fire-and-forget: backfills registry-known SRC20 assets for this chain so
   // assetsByContract/asset can serve a contract deployed before this process
   // ever started, without blocking boot on a verified-assets.fuel.network fetch.
@@ -87,7 +91,7 @@ async function main() {
     .then((n) => console.log(`asset seed: ${n} registry assets seeded`))
     .catch((e) => console.error('asset seed failed, boot continuing', e));
   console.log(`block source: ${cfg.blockSource}`);
-  const hot = new HotKeys(INDEX_DB_PATH);
+  const hot = new HotKeys(INDEX_DB_PATH, { held });
   const fallbackHeights = new FallbackHeights();
   const pinned = makePinnedHeights(hot, index, fallbackHeights);
   // Under s3 the rpc source only serves heights the archive lacks, so it
@@ -179,9 +183,14 @@ async function main() {
       );
     }
   }
+  // After the reset above there is no range to repair to: rows past the old
+  // `to` are kept and backfill writes over them.
+  const repaired = index.deleteAboveRange();
+  console.log(`index repair: deleted ${repaired} rows above indexed_to`);
   const tip = new TipTracker({
     client,
     store,
+    held,
     pollMs: cfg.tipPollMs,
     onBlock: (b) => indexer.indexBlock(b),
     initialServedTip: seed,
@@ -212,6 +221,7 @@ async function main() {
   console.log(`cosmos rest: ${cosmosRestBase}`);
   const cosmosPoller = new CosmosPoller({
     index: cosmosIndex,
+    held,
     restBase: cosmosRestBase,
     startHeight: cfg.cosmosStartHeight,
     onLog: (m) => console.log(m),
@@ -252,6 +262,7 @@ async function main() {
     );
     l1Poller = new L1Poller({
       index: idx,
+      held,
       client: createL1Client(l1Client),
       network: cfg.fuelChain,
       onLog: (m) => console.log(m),
@@ -310,6 +321,7 @@ async function main() {
   });
   swapHandler(appServer.listeners('request')[0] as RequestHandler);
   console.log(`api-lite listening on ${cfg.port}`);
+  startWatchdog({ stallMs: WATCHDOG_STALL_MS });
 
   tip.start();
   indexer.start();
@@ -328,12 +340,14 @@ async function main() {
         .then((n) => n && console.log(`disk evict: ${n} files`)),
     DISK_EVICT_INTERVAL_MS,
   );
-  setInterval(() => {
+  const sweep = () =>
     void indexer
       .retention()
       .then((n) => n && console.log(`retention: ${n} rows`))
       .catch((e) => console.error('retention sweep failed', e));
-  }, RETENTION_SWEEP_INTERVAL_MS);
+  setInterval(sweep, RETENTION_SWEEP_INTERVAL_MS);
+  // Backfill waits for a drain the last process left unfinished.
+  if (index.drainPending) sweep();
   setInterval(() => hot.decay(), HOT_DECAY_INTERVAL_MS);
   const loopDelay = monitorEventLoopDelay({ resolution: 20 });
   loopDelay.enable();

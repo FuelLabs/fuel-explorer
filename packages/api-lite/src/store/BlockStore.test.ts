@@ -406,6 +406,23 @@ describe('BlockStore', () => {
     expect(existsSync(gzPath)).toBe(true);
   });
 
+  it('offers a block again when onDecoded refused it, instead of caching it on disk', async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'bs-refused-'));
+    const gzPath = join(dataDir, 'blocks', '1.json.gz');
+    let held = true;
+    const { store } = makeStore({
+      dataDir,
+      decode: (bytes) => fakeBlock(bytes[0], 6000),
+      onDecoded: () => !held,
+    });
+    expect((await store.get(1))?.height).toBe('1');
+    expect(existsSync(gzPath)).toBe(false);
+    held = false;
+    await store.get(2); // evicts 1 from the small in-memory cache
+    await store.get(1);
+    expect(existsSync(gzPath)).toBe(true);
+  });
+
   // Documents an invariant the caller (Indexer.writeOnly, wired as
   // BlockStore's onDecoded) relies on: a disk-cache hit in load() returns
   // early and never calls onDecoded, since that height was already indexed

@@ -5,6 +5,7 @@ import type {
   GQLTransaction,
 } from '~/graphql/generated/sdk-provider';
 import { logSlowStatements } from '../sqlite/logSlowStatements';
+import { DRAIN_CHUNK_ROWS, drainInWorker, drainTables } from './drain';
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS blocks(height INTEGER PRIMARY KEY, block_hash BLOB NOT NULL UNIQUE, time INTEGER NOT NULL, tx_count INTEGER NOT NULL, gas_used INTEGER NOT NULL DEFAULT 0, total_fee INTEGER NOT NULL DEFAULT 0);
@@ -98,13 +99,22 @@ export class Index {
   private readonly path: string;
   private readonly stmts;
   private bucketBlocks: number;
+  private readonly drainChunkRows: number;
   // Newest first (by `end`), the order account history is read in.
   private partitions: Partition[] = [];
+  // Expired and hidden from readers, but not dropped yet.
+  private draining: Partition[] = [];
+  private drain: ReturnType<typeof drainInWorker> | null = null;
+  private held = false;
   private readonly partitionStmts = new Map<string, PartitionStmts>();
 
-  constructor(path: string, opts: { bucketBlocks?: number } = {}) {
+  constructor(
+    path: string,
+    opts: { bucketBlocks?: number; drainChunkRows?: number } = {},
+  ) {
     this.path = path;
     this.bucketBlocks = opts.bucketBlocks ?? DEFAULT_BUCKET_BLOCKS;
+    this.drainChunkRows = opts.drainChunkRows ?? DRAIN_CHUNK_ROWS;
     this.db = new Database(path);
     logSlowStatements(this.db, 'index');
     if (path !== ':memory:') {
@@ -196,13 +206,11 @@ export class Index {
     this.loadPartitions();
   }
 
-  private tableExists(name: string): boolean {
+  private exists(type: 'table' | 'index', name: string): boolean {
     return (
       this.db
-        .prepare(
-          "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
-        )
-        .get(name) != null
+        .prepare('SELECT 1 FROM sqlite_master WHERE type = ? AND name = ?')
+        .get(type, name) != null
     );
   }
 
@@ -213,7 +221,7 @@ export class Index {
   // keep writing to it so a height never lands in two partitions.
   private loadPartitions(): void {
     const parts: Partition[] = [];
-    if (this.tableExists('txs')) {
+    if (this.exists('table', 'txs')) {
       let range = this.getMeta(LEGACY_RANGE_KEY);
       if (range == null) {
         // One aggregate per statement: SQLite only takes the min/max
@@ -255,7 +263,12 @@ export class Index {
       const bucket = Number(name.slice('txs_p'.length));
       if (Number.isInteger(bucket)) parts.push(this.bucketPartition(bucket));
     }
-    this.partitions = parts.sort((a, b) => b.end - a.end);
+    // A partition is created together with its hash index, and a drain drops that
+    // index first. One without it was being emptied when the process stopped:
+    // it is missing rows, and a hash lookup would scan all of it.
+    const whole = (p: Partition) => this.exists('index', `${p.txs}_hash`);
+    this.partitions = parts.filter(whole).sort((a, b) => b.end - a.end);
+    this.draining = parts.filter((p) => !whole(p));
   }
 
   private bucketPartition(bucket: number): Partition {
@@ -269,6 +282,12 @@ export class Index {
   }
 
   private partitionFor(height: number): Partition {
+    // Rows for a partition being emptied go with it. Creating it again would
+    // rebuild its index over whatever is left.
+    const draining = this.draining.find(
+      (p) => height >= p.start && height <= p.end,
+    );
+    if (draining) return draining;
     const legacy = this.partitions.find(
       (p) => p.legacy && height >= p.start && height <= p.end,
     );
@@ -337,25 +356,86 @@ export class Index {
     return this.partitions.map(({ start, end }) => ({ start, end }));
   }
 
+  /**
+   * True while another thread holds this file's write lock for a long time. A
+   * write would block the event loop for busy_timeout and then fail, so every
+   * connection to the file has to wait for this to clear.
+   */
+  get writesHeld(): boolean {
+    return this.held;
+  }
+
+  /** True while an expired partition still has to be emptied and dropped. */
+  get drainPending(): boolean {
+    return this.draining.length > 0;
+  }
+
   oldestPartitionEnd(): number | null {
     const oldest = this.partitions[this.partitions.length - 1];
     return oldest ? oldest.end : null;
   }
 
-  // Drops every partition whose heights all lie below `floor`. Freed pages
-  // stay on the freelist for the next partition's inserts, so the file does
-  // not shrink and no vacuum runs.
-  dropExpiredPartitions(floor: number): number {
-    const expired = this.partitions.filter((p) => p.end < floor);
-    for (const p of expired) {
+  // Drops every partition whose heights all lie below `floor`. A single DROP
+  // TABLE of a full day's partition ran 242-793s on Railway's volumes, all of
+  // it on the event loop, so each table is first emptied in small DELETEs on a
+  // worker thread and the DROP only frees what is left. Freed pages stay on the
+  // freelist for the next partition's inserts, so the file does not shrink and
+  // no vacuum runs. `pause` is for tests: it drains on this thread instead.
+  async dropExpiredPartitions(
+    floor: number,
+    pause?: (chunkMs: number) => Promise<void>,
+  ): Promise<number> {
+    // Readers stop seeing a partition before it is half-emptied. It stays in
+    // `draining` until its tables are gone, so a failed sweep is retried.
+    this.draining.push(...this.partitions.filter((p) => p.end < floor));
+    this.partitions = this.partitions.filter((p) => p.end >= floor);
+    let dropped = 0;
+    for (;;) {
+      const p = this.draining[0];
+      if (!p) return dropped;
+      await this.emptyPartition(p, pause);
       this.db.transaction(() => {
-        this.db.exec(`DROP TABLE ${p.txs}; DROP TABLE ${p.accounts}`);
+        this.db.exec(
+          `DROP TABLE IF EXISTS ${p.txs}; DROP TABLE IF EXISTS ${p.accounts}`,
+        );
         if (p.legacy) this.stmts.metaDel.run(LEGACY_RANGE_KEY);
       })();
       this.partitionStmts.delete(p.txs);
+      this.draining = this.draining.filter((x) => x.txs !== p.txs);
+      dropped++;
     }
-    this.partitions = this.partitions.filter((p) => p.end >= floor);
-    return expired.length;
+  }
+
+  private async emptyPartition(
+    p: Partition,
+    pause?: (chunkMs: number) => Promise<void>,
+  ): Promise<void> {
+    const tables = [
+      { name: p.txs, key: 'height, tx_index' },
+      { name: p.accounts, key: 'account, height, tx_index' },
+    ];
+    // An in-memory database exists only on this connection.
+    if (pause || this.path === ':memory:') {
+      await drainTables(
+        this.db,
+        tables,
+        this.drainChunkRows,
+        pause ?? (() => new Promise((r) => setImmediate(r))),
+      );
+      return;
+    }
+    this.drain = drainInWorker({ path: this.path, tables }, (held) => {
+      this.held = held;
+    });
+    try {
+      const { rows, chunks, maxChunkMs, totalMs } = await this.drain.done;
+      console.log(
+        `index: emptied ${p.txs} (${rows} rows, ${chunks} chunks) in ${totalMs}ms, slowest chunk ${maxChunkMs}ms`,
+      );
+    } finally {
+      this.held = false;
+      this.drain = null;
+    }
   }
 
   writeBlock(block: GQLBlock): void {
@@ -763,6 +843,7 @@ export class Index {
   }
 
   close() {
+    this.drain?.stop();
     this.db.close();
   }
 }

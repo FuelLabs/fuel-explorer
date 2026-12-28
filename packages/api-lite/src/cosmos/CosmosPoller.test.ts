@@ -70,6 +70,26 @@ describe('CosmosPoller', () => {
     expect(index.cursor()).toBe(100);
   });
 
+  it('keeps the cursor while writes are held, then resumes', async () => {
+    const { impl } = fakeFetch({
+      'blocks/latest': tipResponse(50),
+      'tx.height=50': txsResponse([tx(50, 'AA', [])]),
+    });
+    let held = true;
+    const poller = new CosmosPoller({
+      index,
+      restBase: REST_BASE,
+      startHeight: 50,
+      held: () => held,
+      fetchImpl: impl as unknown as typeof fetch,
+    });
+    await poller.tick();
+    expect(index.cursor()).toBe(49);
+    held = false;
+    await poller.tick();
+    expect(index.cursor()).toBe(50);
+  });
+
   it('uses the given start height as cursor + 1 for the first fetch', async () => {
     const { impl, calls } = fakeFetch({
       'blocks/latest': tipResponse(50),

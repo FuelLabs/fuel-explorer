@@ -45,10 +45,13 @@ export class Indexer {
 
   // A block older than the retention window is only being viewed. Indexing its
   // transactions would create a partition the next sweep has to drop again.
-  writeOnly(block: GQLBlock): void {
+  // Returns false if nothing was written because writes are on hold.
+  writeOnly(block: GQLBlock): boolean {
+    if (this.opts.index.writesHeld) return false;
     if (Number(block.height) < this.floorHeight())
       this.opts.index.writeEntities(block);
     else this.opts.index.writeBlock(block);
+    return true;
   }
 
   indexBlock(block: GQLBlock): void {
@@ -75,7 +78,11 @@ export class Indexer {
   }
 
   async backfillStep(): Promise<boolean> {
-    if (this.paused) return false;
+    // A sweep over the size cap empties partitions above floorHeight(); filling
+    // them again before they are gone would lose the rows but keep
+    // `indexed_from`.
+    if (this.paused || this.sweeping || this.opts.index.drainPending)
+      return false;
     const r = this.opts.index.range();
     if (r.from == null) return false;
     const floor = this.floorHeight();
@@ -83,6 +90,7 @@ export class Indexer {
     const to = r.from - 1;
     const from = Math.max(floor, to - this.opts.batch + 1);
     const blocks = await this.opts.store.getRange(from, to, 'system');
+    if (this.opts.index.writesHeld) return false;
     // main.ts's hourly retention sweep can run its own deleteBelow (which
     // itself calls setFrom to bump indexed_from forward to the new floor)
     // while the fetch above is in flight. If indexed_from has moved past
@@ -156,20 +164,23 @@ export class Indexer {
   async retention(): Promise<number> {
     if (this.sweeping) return 0;
     this.sweeping = true;
+    const started = performance.now();
     try {
       let floor = this.floorHeight();
       let deleted = await this.deleteBelowChunked(floor);
-      let dropped = this.opts.index.dropExpiredPartitions(floor);
+      let dropped = await this.opts.index.dropExpiredPartitions(floor);
       while (this.opts.index.fileBytes() > this.opts.maxBytes) {
         const oldestEnd = this.opts.index.oldestPartitionEnd();
         const r = this.opts.index.range();
         if (oldestEnd == null || r.to == null || oldestEnd + 1 >= r.to) break;
         floor = Math.max(floor, oldestEnd + 1);
         deleted += await this.deleteBelowChunked(floor);
-        dropped += this.opts.index.dropExpiredPartitions(floor);
+        dropped += await this.opts.index.dropExpiredPartitions(floor);
       }
       if (dropped > 0)
-        this.opts.onLog?.(`retention: dropped ${dropped} tx partitions`);
+        this.opts.onLog?.(
+          `retention: dropped ${dropped} tx partitions in ${Math.round(performance.now() - started)}ms`,
+        );
       return deleted;
     } finally {
       this.sweeping = false;

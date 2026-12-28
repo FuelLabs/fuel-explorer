@@ -288,7 +288,7 @@ describe('Index', () => {
     expect(idx.deleteRange(0, 10)).toBe(0);
   });
 
-  it('deleteBelow prunes blocks and dropExpiredPartitions prunes txs/tx_accounts, never assets, contracts or predicates', () => {
+  it('deleteBelow prunes blocks and dropExpiredPartitions prunes txs/tx_accounts, never assets, contracts or predicates', async () => {
     idx.close();
     idx = new Index(':memory:', { bucketBlocks: 1 });
     idx.writeBlock(
@@ -306,7 +306,7 @@ describe('Index', () => {
     expect(idx.deleteBelow(11)).toBeGreaterThan(0);
     expect(idx.heightForBlock(hex(1010))).toBeNull();
     expect(idx.heightForTx(hex(1))).toEqual({ height: 10, txIndex: 0 });
-    expect(idx.dropExpiredPartitions(11)).toBe(1);
+    expect(await idx.dropExpiredPartitions(11)).toBe(1);
     expect(idx.heightForTx(hex(1))).toBeNull();
     expect(idx.heightForTx(hex(2))).toEqual({ height: 11, txIndex: 0 });
     expect(idx.accountExists(hex(5))).toBe(true);
@@ -412,27 +412,162 @@ describe('Index', () => {
     expect(idx.newerTxCount({ height: 5, txIndex: 1 }, 1)).toBe(1);
   });
 
-  it('dropExpiredPartitions drops only partitions entirely below the floor', () => {
+  it('dropExpiredPartitions drops only partitions entirely below the floor', async () => {
     idx.close();
     idx = new Index(':memory:', { bucketBlocks: 10 });
     for (const h of [5, 15, 25]) idx.writeBlock(block(h, [{ id: hex(h) }]));
     expect(idx.oldestPartitionEnd()).toBe(9);
-    expect(idx.dropExpiredPartitions(9)).toBe(0);
-    expect(idx.dropExpiredPartitions(19)).toBe(1);
+    expect(await idx.dropExpiredPartitions(9)).toBe(0);
+    expect(await idx.dropExpiredPartitions(19)).toBe(1);
     expect(idx.partitionRanges()).toEqual([
       { start: 20, end: 29 },
       { start: 10, end: 19 },
     ]);
     expect(idx.heightForTx(hex(5))).toBeNull();
     expect(idx.heightForTx(hex(15))).toEqual({ height: 15, txIndex: 0 });
-    expect(idx.dropExpiredPartitions(1000)).toBe(2);
+    expect(await idx.dropExpiredPartitions(1000)).toBe(2);
     expect(idx.partitionRanges()).toEqual([]);
     expect(idx.oldestPartitionEnd()).toBeNull();
     idx.writeBlock(block(35, [{ id: hex(35) }]));
     expect(idx.heightForTx(hex(35))).toEqual({ height: 35, txIndex: 0 });
   });
 
-  it('serves a pre-partition txs/tx_accounts pair as one partition and drops it once expired', () => {
+  it('dropExpiredPartitions empties a partition in chunks, pausing between them, and hides it from readers first', async () => {
+    idx.close();
+    idx = new Index(':memory:', { bucketBlocks: 100, drainChunkRows: 4 });
+    const a = hex(77);
+    for (let h = 0; h < 10; h++)
+      idx.writeBlock(block(h, [{ id: hex(h + 1), accounts: [a] }]));
+    idx.writeBlock(block(150, [{ id: hex(500), accounts: [a] }]));
+    const seen: number[] = [];
+    const pause = async () => {
+      seen.push(idx.countForAccount(a, 1001));
+    };
+    expect(await idx.dropExpiredPartitions(100, pause)).toBe(1);
+    // 10 txs rows and 10 tx_accounts rows, starting at 4 per DELETE.
+    expect(seen.length).toBeGreaterThan(2);
+    expect(new Set(seen)).toEqual(new Set([1]));
+    expect(idx.partitionRanges()).toEqual([{ start: 100, end: 199 }]);
+    expect(idx.heightForTx(hex(1))).toBeNull();
+    expect(idx.txsForAccount(a, { limit: 10 })).toEqual([
+      { height: 150, txIndex: 0 },
+    ]);
+  });
+
+  it('dropExpiredPartitions drains a file database on a worker while this thread keeps writing', async () => {
+    idx.close();
+    const dir = mkdtempSync(join(tmpdir(), 'index-drain-'));
+    idx = new Index(join(dir, 'index.db'), { bucketBlocks: 5000 });
+    const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      for (let h = 0; h < 5000; h++)
+        idx.writeBlock(
+          block(h, [
+            { id: hex(h + 1), accounts: [hex(h % 50), hex(9000 + h)] },
+          ]),
+        );
+      let done = false;
+      const sweep = idx.dropExpiredPartitions(5000).finally(() => {
+        done = true;
+      });
+      let h = 5000;
+      while (!done) {
+        if (!idx.writesHeld) {
+          idx.writeBlock(block(h, [{ id: hex(h + 1) }]));
+          h++;
+        }
+        await new Promise((r) => setTimeout(r, 1));
+      }
+      expect(await sweep).toBe(1);
+      expect(idx.writesHeld).toBe(false);
+      expect(h).toBeGreaterThan(5001);
+      expect(idx.partitionRanges().every((p) => p.start >= 5000)).toBe(true);
+      expect(idx.heightForTx(hex(1))).toBeNull();
+      expect(idx.heightForTx(hex(h))).toEqual({ height: h - 1, txIndex: 0 });
+      expect(log).toHaveBeenCalledWith(
+        expect.stringMatching(/emptied txs_p0 \(15000 rows/),
+      );
+    } finally {
+      log.mockRestore();
+      idx.close();
+      idx = new Index(':memory:');
+      rmSync(dir, { recursive: true });
+    }
+  }, 30_000);
+
+  it('dropExpiredPartitions retries a partition whose drain failed, without showing it to readers', async () => {
+    idx.close();
+    idx = new Index(':memory:', { bucketBlocks: 100, drainChunkRows: 4 });
+    for (let h = 0; h < 10; h++) idx.writeBlock(block(h, [{ id: hex(h + 1) }]));
+    idx.writeBlock(block(150, [{ id: hex(500) }]));
+    const fail = async () => {
+      throw new Error('disk error');
+    };
+    await expect(idx.dropExpiredPartitions(100, fail)).rejects.toThrow(
+      'disk error',
+    );
+    expect(idx.oldestPartitionEnd()).toBe(199);
+    expect(idx.heightForTx(hex(10))).toBeNull();
+    expect(await idx.dropExpiredPartitions(100)).toBe(1);
+    expect(await idx.dropExpiredPartitions(100)).toBe(0);
+    expect(idx.heightForTx(hex(500))).toEqual({ height: 150, txIndex: 0 });
+  });
+
+  it('keeps a half-emptied partition hidden after a restart and finishes dropping it', async () => {
+    idx.close();
+    const dir = mkdtempSync(join(tmpdir(), 'index-restart-'));
+    const path = join(dir, 'index.db');
+    const open = () =>
+      new Index(path, { bucketBlocks: 100, drainChunkRows: 4 });
+    try {
+      idx = open();
+      for (let h = 0; h < 10; h++)
+        idx.writeBlock(block(h, [{ id: hex(h + 1), accounts: [hex(77)] }]));
+      idx.writeBlock(block(150, [{ id: hex(500), accounts: [hex(77)] }]));
+      await expect(
+        idx.dropExpiredPartitions(100, async () => {
+          throw new Error('stopped');
+        }),
+      ).rejects.toThrow('stopped');
+      idx.close();
+
+      idx = open();
+      expect(idx.drainPending).toBe(true);
+      expect(idx.partitionRanges()).toEqual([{ start: 100, end: 199 }]);
+      expect(idx.heightForTx(hex(10))).toBeNull();
+      expect(idx.countForAccount(hex(77), 10)).toBe(1);
+      expect(await idx.dropExpiredPartitions(0)).toBe(1);
+      expect(idx.drainPending).toBe(false);
+      idx.close();
+
+      idx = open();
+      expect(idx.drainPending).toBe(false);
+      expect(idx.partitionRanges()).toEqual([{ start: 100, end: 199 }]);
+      expect(idx.heightForTx(hex(500))).toEqual({ height: 150, txIndex: 0 });
+    } finally {
+      idx.close();
+      idx = new Index(':memory:');
+      rmSync(dir, { recursive: true });
+    }
+  });
+
+  it('dropExpiredPartitions discards a write to the partition being emptied', async () => {
+    idx.close();
+    idx = new Index(':memory:', { bucketBlocks: 100, drainChunkRows: 4 });
+    for (let h = 0; h < 10; h++) idx.writeBlock(block(h, [{ id: hex(h + 1) }]));
+    let wrote = false;
+    const pause = async () => {
+      if (wrote) return;
+      wrote = true;
+      idx.writeBlock(block(50, [{ id: hex(50) }]));
+    };
+    await idx.dropExpiredPartitions(100, pause);
+    expect(idx.partitionRanges()).toEqual([]);
+    idx.writeBlock(block(60, [{ id: hex(60) }]));
+    expect(idx.heightForTx(hex(60))).toEqual({ height: 60, txIndex: 0 });
+  });
+
+  it('serves a pre-partition txs/tx_accounts pair as one partition and drops it once expired', async () => {
     idx.close();
     const dir = mkdtempSync(join(tmpdir(), 'index-legacy-'));
     const path = join(dir, 'index.db');
@@ -475,7 +610,7 @@ describe('Index', () => {
         { start: 12, end: 14 },
         { start: 0, end: 9 },
       ]);
-      expect(idx.dropExpiredPartitions(15)).toBe(2);
+      expect(await idx.dropExpiredPartitions(15)).toBe(2);
       expect(idx.heightForTx(hex(13))).toBeNull();
       expect(idx.heightForTx(hex(21))).toEqual({ height: 21, txIndex: 0 });
       idx.close();
