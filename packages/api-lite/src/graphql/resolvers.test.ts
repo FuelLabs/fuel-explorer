@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DateHelper } from '~/core/Date';
 import DataCache from '~/infra/cache/DataCache';
+import { FuelCoreClient } from '../fuelcore/FuelCoreClient';
 import { HotKeys } from '../hot/HotKeys';
 import { Index, txCursor } from '../index/Index';
 import { Indexer } from '../index/Indexer';
@@ -627,6 +628,38 @@ describe('resolvers', () => {
     expect(
       (await gql('{ search(query: "zzz") { block { height } } }')).search,
     ).toBeNull();
+  });
+
+  it('looks up all the transactions of one request in one node request', async () => {
+    const fetched = jest.fn(
+      async () => new Response(JSON.stringify({ data: { t0: null } })),
+    );
+    const node = new FuelCoreClient('http://x', fetched);
+    const { gql } = await setup({
+      heightForTx: (h: string) => node.heightForTx(h),
+    });
+    const fields = Array.from(
+      { length: 20 },
+      (_, i) => `a${i}: transaction(id: "${hex(900_000 + i)}") { id }`,
+    );
+    const d = await gql(`{ ${fields.join(' ')} }`);
+    expect(Object.values(d)).toEqual(Array(20).fill(null));
+    expect(fetched).toHaveBeenCalledTimes(1);
+  });
+
+  it('says the explorer is busy when the node keeps refusing a lookup', async () => {
+    const node = new FuelCoreClient(
+      'http://x',
+      async () => new Response('<!doctype html>', { status: 429 }),
+      60_000,
+      1,
+    );
+    const { gql } = await setup({
+      heightForTx: (h: string) => node.heightForTx(h),
+    });
+    await expect(
+      gql(`{ transaction(id: "${hex(900_000)}") { id } }`),
+    ).rejects.toThrow('OVERLOADED');
   });
 
   it('search resolves null instead of throwing on malformed or unknown hashes', async () => {
