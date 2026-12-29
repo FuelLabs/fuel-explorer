@@ -38,7 +38,7 @@ function collectRootKeys(
   }
 }
 
-function rootFieldCount(
+export function rootFieldCount(
   document: DocumentNode,
   operation: OperationDefinitionNode,
 ): number {

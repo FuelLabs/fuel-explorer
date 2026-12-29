@@ -7,6 +7,7 @@ import type { CosmosPoller } from './cosmos/CosmosPoller';
 import { AssetDetailsClient } from './fuelcore/AssetDetailsClient';
 import type { AppContext } from './graphql/context';
 import { useMaxDepth } from './graphql/depthLimit';
+import { type RateLimiter, useRateLimit } from './graphql/rateLimit';
 import { buildBlocksDashboard } from './graphql/resolvers/analytics';
 import { buildCharts } from './graphql/resolvers/charts';
 import { useMaxRootFields } from './graphql/rootFieldLimit';
@@ -38,6 +39,7 @@ export type AppDeps = AppContext & {
   publicUrl?: string;
   src7?: Pick<Src7Reader, 'read'>;
   assetDetails?: Pick<AssetDetailsClient, 'get'>;
+  rateLimiter?: RateLimiter;
 };
 
 export function createApp(ctx: AppDeps) {
@@ -54,6 +56,7 @@ export function createApp(ctx: AppDeps) {
     graphqlEndpoint: '/graphql',
     batching: { limit: 10 },
     plugins: [
+      ...(ctx.rateLimiter ? [useRateLimit(ctx.rateLimiter)] : []),
       useMaxDepth(15),
       useMaxRootFields(20),
       // One full balances page (first: 100), the most the explorer asks for.
