@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import type { GQLBlock } from '~/graphql/generated/sdk-provider';
 import type { FeeParams } from '../decoder/fee';
 
@@ -49,7 +50,33 @@ const ASSET_DETAILS_QUERY =
 // lookups pages cannot do without, so they back off when the node refuses us.
 const SIGNATURE_BACKOFF_MS = 10_000;
 
-class NodeUnavailable extends Error {
+const HASH = /^0x[0-9a-f]{64}$/;
+const TX_HEIGHT_BATCH = 40;
+const TX_HEIGHT_RETRY_MS = 1_000;
+const TX_HEIGHT_FIELDS =
+  '{ status { __typename ... on SuccessStatus { block { height } } ... on FailureStatus { block { height } } } }';
+
+type TxHeight = { status: { block?: { height: string } } | null } | null;
+type NodeResponse<T> = {
+  data?: T | null;
+  errors?: { message: string; path?: (string | number)[] }[];
+};
+type TxHeightWaiter = {
+  resolve: (height: number | null) => void;
+  reject: (error: unknown) => void;
+};
+
+function txHeight(tx: TxHeight | undefined): number | null {
+  const h = tx?.status?.block?.height;
+  return h == null ? null : Number(h);
+}
+
+function nodeError(errors: { message: string }[]): Error {
+  return new Error(`fuel-core: ${errors.map((e) => e.message).join('; ')}`);
+}
+
+/** The node, or the proxy in front of it, refused the request. */
+export class NodeUnavailable extends Error {
   constructor(status: number) {
     super(`fuel-core: HTTP ${status}, body is not JSON`);
   }
@@ -64,32 +91,38 @@ export class FuelCoreClient {
     { at: number; value: AssetDetails | null }
   >();
 
+  private txHeightWaiters = new Map<string, TxHeightWaiter[]>();
+
   constructor(
     private readonly url: string,
     private readonly fetchImpl: typeof fetch = fetch,
     private readonly assetDetailsTtlMs = 60_000,
+    private readonly txHeightRetryMs = TX_HEIGHT_RETRY_MS,
   ) {}
 
-  async query<T>(query: string, variables: object = {}): Promise<T> {
+  private async post<T>(
+    query: string,
+    variables: object,
+  ): Promise<NodeResponse<T>> {
     const res = await this.fetchImpl(this.url, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ query, variables }),
       signal: AbortSignal.timeout(15_000),
     });
-    let json: { data?: T; errors?: { message: string }[] };
     try {
-      json = (await res.json()) as typeof json;
+      return (await res.json()) as NodeResponse<T>;
     } catch (e) {
       if ((e as Error).name !== 'SyntaxError') throw e;
       // A proxy in front of the node answers with an HTML page when it is
       // rate limiting or the node is unreachable; the status says which.
       throw new NodeUnavailable(res.status);
     }
-    if (json.errors?.length)
-      throw new Error(
-        `fuel-core: ${json.errors.map((e) => e.message).join('; ')}`,
-      );
+  }
+
+  async query<T>(query: string, variables: object = {}): Promise<T> {
+    const json = await this.post<T>(query, variables);
+    if (json.errors?.length) throw nodeError(json.errors);
     if (!json.data) throw new Error('fuel-core: empty response');
     return json.data;
   }
@@ -101,15 +134,83 @@ export class FuelCoreClient {
     return Number(d.blocks.nodes[0]?.header.height ?? 0);
   }
 
-  async heightForTx(hash: string): Promise<number | null> {
-    const d = await this.query<{
-      transaction: { status: { block?: { height: string } } | null } | null;
-    }>(
-      'query($id: TransactionId!) { transaction(id: $id) { status { __typename ... on SuccessStatus { block { height } } ... on FailureStatus { block { height } } } } }',
+  // One visitor request can ask for many transactions. A node request for each
+  // trips the node's rate limit, which then refuses everything we send it, so
+  // lookups made in the same pass of the event loop share one.
+  heightForTx(hash: string): Promise<number | null> {
+    // The node rejects a whole query over one malformed id.
+    if (!HASH.test(hash)) return this.singleTxHeight(hash);
+    return new Promise((resolve, reject) => {
+      if (this.txHeightWaiters.size === 0)
+        setImmediate(() => this.flushTxHeights());
+      const waiters = this.txHeightWaiters.get(hash) ?? [];
+      waiters.push({ resolve, reject });
+      this.txHeightWaiters.set(hash, waiters);
+    });
+  }
+
+  private async singleTxHeight(hash: string): Promise<number | null> {
+    const d = await this.query<{ transaction: TxHeight }>(
+      `query($id: TransactionId!) { transaction(id: $id) ${TX_HEIGHT_FIELDS} }`,
       { id: hash },
     );
-    const h = d.transaction?.status?.block?.height;
-    return h == null ? null : Number(h);
+    return txHeight(d.transaction);
+  }
+
+  private flushTxHeights(): void {
+    const waiting = [...this.txHeightWaiters];
+    this.txHeightWaiters = new Map();
+    for (let i = 0; i < waiting.length; i += TX_HEIGHT_BATCH)
+      void this.settleTxHeights(waiting.slice(i, i + TX_HEIGHT_BATCH));
+  }
+
+  private async settleTxHeights(
+    batch: [string, TxHeightWaiter[]][],
+  ): Promise<void> {
+    let heights: (number | null | Error)[];
+    try {
+      heights = await this.txHeights(batch.map(([hash]) => hash));
+    } catch (e) {
+      for (const [, waiters] of batch) for (const w of waiters) w.reject(e);
+      return;
+    }
+    batch.forEach(([, waiters], i) => {
+      const height = heights[i];
+      for (const w of waiters) {
+        if (height instanceof Error) w.reject(height);
+        else w.resolve(height);
+      }
+    });
+  }
+
+  // An id the node fails on comes back as an Error in its own slot.
+  private async txHeights(
+    hashes: string[],
+  ): Promise<(number | null | Error)[]> {
+    const params = hashes.map((_, i) => `$i${i}: TransactionId!`).join(', ');
+    const fields = hashes
+      .map((_, i) => `t${i}: transaction(id: $i${i}) ${TX_HEIGHT_FIELDS}`)
+      .join(' ');
+    const send = () =>
+      this.post<Record<string, TxHeight>>(
+        `query(${params}) { ${fields} }`,
+        Object.fromEntries(hashes.map((hash, i) => [`i${i}`, hash])),
+      );
+    const { data, errors = [] } = await send().catch(async (e) => {
+      if (!(e instanceof NodeUnavailable)) throw e;
+      // Once only: a refusal can last a minute, and retries prolong it.
+      await sleep(this.txHeightRetryMs * (1 + Math.random() / 2));
+      return send();
+    });
+    if (!data)
+      throw errors.length
+        ? nodeError(errors)
+        : new Error('fuel-core: empty response');
+    return hashes.map((_, i) => {
+      const own = errors.filter((e) => e.path?.[0] === `t${i}`);
+      if (own.length) return nodeError(own);
+      return txHeight(data[`t${i}`]);
+    });
   }
 
   async heightForBlock(hash: string): Promise<number | null> {
